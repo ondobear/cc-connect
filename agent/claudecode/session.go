@@ -2044,6 +2044,9 @@ const defaultCancelConfirmTimeout = 5 * time.Second
 // 分成两个窗口，而不是把这个数字调回 120s。
 const defaultGracefulStopTimeout = 5 * time.Second
 
+// TurnActive implements core.AgentTurnActivity.
+func (cs *claudeSession) TurnActive() bool { return cs.turnActive.Load() }
+
 func (cs *claudeSession) Close() error {
 	// Best-effort cleanup of the --append-system-prompt-file temp file on
 	// every exit path. The file is small (~9KB) and OS temp cleanup also

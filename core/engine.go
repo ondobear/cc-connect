@@ -94,6 +94,11 @@ const (
 	messageRecallProbeCooldown = time.Minute
 	recalledStopLockWait       = 2 * time.Second
 	interruptLockWait          = 15 * time.Second
+	// interruptMinTurnAge: a turn younger than this is not interrupted — the
+	// new message is queued instead. Platforms that poll in batches (weixin)
+	// deliver several messages in the same millisecond; without this guard
+	// the second one "interrupts" the first before it ever reached the agent.
+	interruptMinTurnAge = 3 * time.Second
 )
 
 // VersionInfo is set by main at startup so that /version works.
@@ -3397,7 +3402,19 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		// then take the freed lock and run this message as a new turn.
 		// Falls through to normal queueing if anything does not line up.
 		if e.interruptOnNewMessage && agentAlive && st.agentSession != nil {
-			if _, ok := st.agentSession.(AgentSessionCanceller); ok {
+			// Only barge in on a turn that is really running inside the agent
+			// and is not a sibling from the same delivery batch. Otherwise
+			// CancelTurn is a no-op, the lock gets force-released and the two
+			// messages race into one agent turn (one of the replies is lost).
+			turnRunning := true
+			if ta, ok := st.agentSession.(AgentTurnActivity); ok {
+				turnRunning = ta.TurnActive()
+			}
+			age := session.BusyFor()
+			if !turnRunning || age < interruptMinTurnAge {
+				slog.Info("interrupt-on-new-message: skipped, queueing instead",
+					"session", msg.SessionKey, "turn_active", turnRunning, "turn_age", age.Round(time.Millisecond))
+			} else if _, ok := st.agentSession.(AgentSessionCanceller); ok {
 				slog.Info("interrupt-on-new-message: cancelling running turn",
 					"session", msg.SessionKey, "interactive_key", interactiveKey)
 				if e.stopInteractiveSessionWithOptions(interactiveKey, false) {
