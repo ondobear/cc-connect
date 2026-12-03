@@ -728,6 +728,9 @@ func main() {
 		if cfg.InterruptOnNewMessage != nil {
 			engine.SetInterruptOnNewMessage(*cfg.InterruptOnNewMessage)
 		}
+		if cfg.SteerOnNewMessage != nil {
+			engine.SetSteerOnNewMessage(*cfg.SteerOnNewMessage)
+		}
 
 		// Wire queue depth
 		if cfg.Queue.MaxDepth != nil && *cfg.Queue.MaxDepth > 0 {

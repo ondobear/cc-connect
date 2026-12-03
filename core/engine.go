@@ -435,6 +435,7 @@ type Engine struct {
 	agentSessionIdleSeq          atomic.Uint64
 	maxQueuedMessages            int
 	interruptOnNewMessage        bool // busy session: interrupt the running turn instead of queueing
+	steerOnNewMessage            bool // busy session: write the message into the running turn
 	dirHistory                   *DirHistory
 	baseWorkDir                  string
 	projectState                 *ProjectStateStore
@@ -1532,6 +1533,47 @@ func (e *Engine) stopHookEventType() HookEventType {
 // Only agents implementing AgentSessionCanceller are affected.
 func (e *Engine) SetInterruptOnNewMessage(on bool) {
 	e.interruptOnNewMessage = on
+}
+
+// SetSteerOnNewMessage makes a user message that arrives while the agent is
+// mid-turn go straight into that turn instead of the queue. Only agents
+// implementing AgentTurnActivity are affected (claudecode).
+func (e *Engine) SetSteerOnNewMessage(on bool) {
+	e.steerOnNewMessage = on
+}
+
+// steerIntoRunningTurn writes msg into the agent's running turn. Claude Code
+// in stream-json mode picks a mid-turn user message up at its next step
+// (same as typing in the terminal while it works); the reply comes out of
+// the running turn's result, so this message gets no reply of its own unless
+// the CLI decides to run it as a follow-up turn, which the unsolicited reader
+// relays. Returns false when the message should take the normal path.
+func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveState, session *Session, sessions *SessionManager) bool {
+	if msg.Audio != nil || strings.HasPrefix(strings.TrimSpace(msg.Content), "/") {
+		return false
+	}
+	ta, ok := st.agentSession.(AgentTurnActivity)
+	if !ok || !ta.TurnActive() {
+		return false
+	}
+	st.mu.Lock()
+	stale := e.isStaleUserMessageLocked(st, msg.UserMessageTimeMs)
+	st.mu.Unlock()
+	if stale {
+		return false
+	}
+	prompt := e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+	if err := st.agentSession.Send(prompt, msg.MessageID, msg.Images, msg.Files); err != nil {
+		slog.Warn("steer-on-new-message: send failed; queueing", "session", msg.SessionKey, "error", err)
+		return false
+	}
+	slog.Info("steer-on-new-message: delivered into running turn", "session", msg.SessionKey, "msg_id", msg.MessageID)
+	session.AddHistory("user", msg.Content)
+	sessions.Save()
+	session.TouchUserActivity()
+	runMessageAccepted(msg)
+	e.reply(p, msg.ReplyCtx, "💬 已插话，AI 会在下一步看到")
+	return true
 }
 
 // SetMaxQueuedMessages sets the per-session message queue depth.
@@ -3396,12 +3438,18 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			}
 		}
 		// ── end self-heal; queueing path below is unchanged ────────────────
+		// ── steer-on-new-message (custom 2026-12-03) ───────────────────────
+		if e.steerOnNewMessage && agentAlive && st.agentSession != nil {
+			if e.steerIntoRunningTurn(p, msg, st, session, sessions) {
+				return
+			}
+		}
 		// ── interrupt-on-new-message (custom 2026-12-03) ───────────────────
 		// Terminal-like barge-in: cancel the running turn gracefully (the
 		// same path /stop uses — process and conversation context kept),
 		// then take the freed lock and run this message as a new turn.
 		// Falls through to normal queueing if anything does not line up.
-		if e.interruptOnNewMessage && agentAlive && st.agentSession != nil {
+		if e.interruptOnNewMessage && !e.steerOnNewMessage && agentAlive && st.agentSession != nil {
 			// Only barge in on a turn that is really running inside the agent
 			// and is not a sibling from the same delivery batch. Otherwise
 			// CancelTurn is a no-op, the lock gets force-released and the two

@@ -118,7 +118,13 @@ type Config struct {
 	// InterruptOnNewMessage: a message arriving while the agent is busy
 	// interrupts the running turn and is processed immediately (like typing
 	// into the Claude Code terminal mid-turn) instead of being queued.
-	InterruptOnNewMessage *bool `toml:"interrupt_on_new_message,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	InterruptOnNewMessage *bool `toml:"interrupt_on_new_message,omitempty"`
+	// SteerOnNewMessage: a message arriving while the agent is mid-turn is
+	// written straight into the running turn (like typing into the Claude
+	// Code terminal while it works). The agent sees it at its next step and
+	// decides itself whether to stop, switch task or carry on. Takes
+	// precedence over interrupt_on_new_message.
+	SteerOnNewMessage *bool `toml:"steer_on_new_message,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
 	// StopHookEvent selects the hook event emitted when /stop ends an agent
 	// turn. Accepted values:
 	//
