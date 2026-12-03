@@ -724,6 +724,11 @@ func main() {
 			engine.SetStopHookEvent(core.HookEventType(strings.ToLower(v)))
 		}
 
+		// Wire interrupt-on-new-message (custom)
+		if cfg.InterruptOnNewMessage != nil {
+			engine.SetInterruptOnNewMessage(*cfg.InterruptOnNewMessage)
+		}
+
 		// Wire queue depth
 		if cfg.Queue.MaxDepth != nil && *cfg.Queue.MaxDepth > 0 {
 			engine.SetMaxQueuedMessages(*cfg.Queue.MaxDepth)

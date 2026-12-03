@@ -93,6 +93,7 @@ const (
 	messageRecallPollInterval  = 2 * time.Second
 	messageRecallProbeCooldown = time.Minute
 	recalledStopLockWait       = 2 * time.Second
+	interruptLockWait          = 15 * time.Second
 )
 
 // VersionInfo is set by main at startup so that /version works.
@@ -428,6 +429,7 @@ type Engine struct {
 	agentSessionIdleTimeoutNanos atomic.Int64
 	agentSessionIdleSeq          atomic.Uint64
 	maxQueuedMessages            int
+	interruptOnNewMessage        bool // busy session: interrupt the running turn instead of queueing
 	dirHistory                   *DirHistory
 	baseWorkDir                  string
 	projectState                 *ProjectStateStore
@@ -1517,6 +1519,14 @@ func (e *Engine) stopHookEventType() HookEventType {
 		return v
 	}
 	return HookEventSessionEnded
+}
+
+// SetInterruptOnNewMessage makes a user message that arrives while the
+// session is busy interrupt the running turn (like /stop, process and context
+// kept) and then run as a fresh turn, instead of waiting in the queue.
+// Only agents implementing AgentSessionCanceller are affected.
+func (e *Engine) SetInterruptOnNewMessage(on bool) {
+	e.interruptOnNewMessage = on
 }
 
 // SetMaxQueuedMessages sets the per-session message queue depth.
@@ -3381,6 +3391,27 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			}
 		}
 		// ── end self-heal; queueing path below is unchanged ────────────────
+		// ── interrupt-on-new-message (custom 2026-12-03) ───────────────────
+		// Terminal-like barge-in: cancel the running turn gracefully (the
+		// same path /stop uses — process and conversation context kept),
+		// then take the freed lock and run this message as a new turn.
+		// Falls through to normal queueing if anything does not line up.
+		if e.interruptOnNewMessage && agentAlive && st.agentSession != nil {
+			if _, ok := st.agentSession.(AgentSessionCanceller); ok {
+				slog.Info("interrupt-on-new-message: cancelling running turn",
+					"session", msg.SessionKey, "interactive_key", interactiveKey)
+				if e.stopInteractiveSessionWithOptions(interactiveKey, false) {
+					if g, ok := e.waitForSessionLock(session, interruptLockWait); ok {
+						lockGen = g
+						e.reply(p, msg.ReplyCtx, "⚡ 已打断上一条，处理新消息")
+						goto sessionLocked
+					}
+					slog.Warn("interrupt-on-new-message: lock not free after cancel; queueing",
+						"session", msg.SessionKey)
+				}
+			}
+		}
+		// ── end interrupt-on-new-message ───────────────────────────────────
 		// Session is busy — try to queue the message for the running turn
 		// so the agent processes it immediately after the current turn ends.
 		if e.queueMessageForBusySession(p, msg, interactiveKey) {
