@@ -424,7 +424,44 @@ func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAtt
 }
 
 var _ core.FileSender = (*Platform)(nil)
+var _ core.VideoSender = (*Platform)(nil)
 var _ core.InlineButtonSender = (*Platform)(nil)
+
+// SendVideo uploads a video as rich media file_type 2 so QQ shows an inline
+// player instead of a generic file attachment.
+// Implements core.VideoSender.
+func (p *Platform) SendVideo(ctx context.Context, replyCtx any, video []byte, format string, fileName string) error {
+	rctx, ok := replyCtx.(*replyContext)
+	if !ok {
+		return fmt.Errorf("qqbot: SendVideo: invalid reply context type %T", replyCtx)
+	}
+
+	fileInfo, err := p.uploadRichMedia(rctx, 2, video, fileName)
+	if err != nil {
+		return fmt.Errorf("qqbot: upload video: %w", err)
+	}
+
+	var url string
+	switch rctx.messageType {
+	case "group":
+		url = fmt.Sprintf("%s/v2/groups/%s/messages", p.apiBase(), rctx.groupOpenID)
+	case "c2c":
+		url = fmt.Sprintf("%s/v2/users/%s/messages", p.apiBase(), rctx.userOpenID)
+	default:
+		return fmt.Errorf("qqbot: unknown message type %q", rctx.messageType)
+	}
+
+	body := map[string]any{
+		"msg_type": 7,
+		"media":    map[string]any{"file_info": fileInfo},
+	}
+	if rctx.eventMsgID != "" {
+		body["msg_id"] = rctx.eventMsgID
+		body["msg_seq"] = p.nextMsgSeq(rctx.eventMsgID)
+	}
+
+	return p.apiRequest("POST", url, body)
+}
 
 // SendWithButtons sends a message with QQ Bot inline keyboard buttons.
 // Implements core.InlineButtonSender.
