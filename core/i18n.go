@@ -528,6 +528,7 @@ const (
 
 	MsgNewSessionCreated       MsgKey = "new_session_created"
 	MsgNewSessionCreatedName   MsgKey = "new_session_created_name"
+	MsgRefusalSessionReset     MsgKey = "refusal_session_reset" // sent after a [reasoning_extraction] refusal opened a new session
 	MsgPreviousTaskStopped     MsgKey = "previous_task_stopped"
 	MsgPreviousTaskUnconfirmed MsgKey = "previous_task_unconfirmed"
 	MsgQueuedMessagesDropped   MsgKey = "queued_messages_dropped"
@@ -3309,6 +3310,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "✅ 新會話已建立：**%s**",
 		LangJapanese:           "✅ 新しいセッションを作成しました：**%s**",
 		LangSpanish:            "✅ Nueva sesión creada: **%s**",
+	},
+	MsgRefusalSessionReset: {
+		LangEnglish:            "🔄 The safety check flagged the last reply, so this session can no longer be used. A new session was created. Please ask your question again.",
+		LangChinese:            "🔄 上一条回复被安全检查拦截，这个会话已无法继续使用，已自动新建会话。请重新提问。",
+		LangTraditionalChinese: "🔄 上一則回覆被安全檢查攔截，此會話已無法繼續使用，已自動新建會話。請重新提問。",
+		LangJapanese:           "🔄 直前の返信が安全チェックで止められたため、このセッションは使えなくなりました。新しいセッションを作成しました。もう一度質問してください。",
+		LangSpanish:            "🔄 La comprobación de seguridad bloqueó la última respuesta y esta sesión ya no se puede usar. Se creó una sesión nueva. Vuelve a hacer tu pregunta.",
 	},
 	MsgPreviousTaskStopped: {
 		LangEnglish:            "Previous task stopped during session reset.",

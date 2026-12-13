@@ -724,6 +724,14 @@ func main() {
 			engine.SetStopHookEvent(core.HookEventType(strings.ToLower(v)))
 		}
 
+		// Wire interrupt-on-new-message (custom)
+		if cfg.InterruptOnNewMessage != nil {
+			engine.SetInterruptOnNewMessage(*cfg.InterruptOnNewMessage)
+		}
+		if cfg.SteerOnNewMessage != nil {
+			engine.SetSteerOnNewMessage(*cfg.SteerOnNewMessage)
+		}
+
 		// Wire queue depth
 		if cfg.Queue.MaxDepth != nil && *cfg.Queue.MaxDepth > 0 {
 			engine.SetMaxQueuedMessages(*cfg.Queue.MaxDepth)
@@ -1351,7 +1359,18 @@ func main() {
 	// silently drop the notify. See issue #1383.
 	if notify := core.ConsumeRestartNotify(cfg.DataDir); notify != nil {
 		slog.Info("post-restart: queuing success notification", "platform", notify.Platform, "session", notify.SessionKey)
+		// Only the project that owns the session sends it; if none claims it
+		// (session store lost), fall back to all engines as before.
+		owners := make([]*core.Engine, 0, 1)
 		for _, e := range engines {
+			if e.OwnsSessionKey(notify.SessionKey) {
+				owners = append(owners, e)
+			}
+		}
+		if len(owners) == 0 {
+			owners = engines
+		}
+		for _, e := range owners {
 			e.SetPendingRestartNotify(notify)
 		}
 	}

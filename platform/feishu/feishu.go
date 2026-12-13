@@ -166,6 +166,9 @@ type Platform struct {
 	// exactly one human member and one bot (this one): there is nobody else
 	// the message could be meant for.
 	soloChatReplyAll bool
+	// threadReplyAll (local patch): in a thread the bot was already @-ed in,
+	// later text/post messages need no @. Messages that @ someone else stay out.
+	threadReplyAll bool
 	// noReplyToTrigger: when true, send via Create instead of Im.Message.Reply (no quote to the user's message).
 	noReplyToTrigger        bool
 	resolveMentions         bool
@@ -486,6 +489,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	threadIsolation, _ := opts["thread_isolation"].(bool)
 	groupChatHistoryShare, _ := opts["group_chat_history_share"].(bool)
 	soloChatReplyAll, _ := opts["solo_chat_reply_all"].(bool)
+	threadReplyAll, _ := opts["thread_reply_all"].(bool)
 	resolveMentionsOpt, _ := opts["resolve_mentions"].(bool)
 	noReplyToTrigger := false
 	if v, ok := opts["reply_to_trigger"].(bool); ok && !v {
@@ -654,6 +658,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		threadIsolation:            threadIsolation,
 		groupChatHistoryShare:      groupChatHistoryShare,
 		soloChatReplyAll:           soloChatReplyAll,
+		threadReplyAll:             threadReplyAll,
 		resolveMentions:            resolveMentionsOpt,
 		noReplyToTrigger:           noReplyToTrigger,
 		client:                     lark.NewClient(appID, appSecret, clientOpts...),
@@ -2124,7 +2129,11 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		!botMentioned && !atEveryone && len(msg.Mentions) == 0 && !legacyThreadAttachment &&
 		(!holdScoped || !canStageAttachment(msgType)) &&
 		core.AllowList(p.allowFrom, userID) && core.AllowList(p.allowChat, chatID) && p.isSoloChat(chatID)
-	triggered := botMentioned || atEveryone || soloChat
+	// Local patch: follow-up text in an engaged thread is addressed to the bot.
+	threadFollowUp := chatType == "group" && p.threadReplyAll && p.threadIsolation && !groupReplyAllForChat &&
+		botOpenID != "" && !botMentioned && !atEveryone && len(msg.Mentions) == 0 &&
+		isGroupHistoryMessageType(msgType) && p.isActiveThreadSession(sessionKey)
+	triggered := botMentioned || atEveryone || soloChat || threadFollowUp
 
 	// When group_reply_all is enabled, optionally let another bot own messages
 	// that explicitly mention someone else. An empty botOpenID is deliberately
@@ -2181,6 +2190,8 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 				slog.Debug(p.tag()+": passing attachment through active thread without mention",
 					"chat_id", chatID, "session_key", sessionKey, "msg_type", msgType, "message_id", messageID,
 					"staged", stageAttachmentOnly)
+			case threadFollowUp:
+				slog.Debug(p.tag()+": admitting follow-up in active thread without mention", "chat_id", chatID, "session_key", sessionKey)
 			case soloChat:
 				slog.Debug(p.tag()+": admitting message without mention in a one-person chat", "chat_id", chatID)
 			default:
@@ -4808,6 +4819,14 @@ func (p *Platform) makeSessionKey(msg *larkim.EventMessage, chatID, userID strin
 			rootID = stringValue(msg.MessageId)
 		}
 		if rootID != "" {
+			return fmt.Sprintf("%s:%s:root:%s", p.tag(), chatID, rootID)
+		}
+	}
+	// Local patch 0004: in a p2p chat a message inside a topic gets its own
+	// root-scoped session, so the main session can hand work to a topic.
+	// Top-level p2p messages keep the chat:user key (no MessageId fallback).
+	if p.threadIsolation && msg != nil && stringValue(msg.ChatType) == "p2p" {
+		if rootID := threadRootID(msg); rootID != "" {
 			return fmt.Sprintf("%s:%s:root:%s", p.tag(), chatID, rootID)
 		}
 	}

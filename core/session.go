@@ -90,6 +90,16 @@ func (s *Session) Busy() bool {
 	return s.busy
 }
 
+// BusyFor reports how long the current busy lock has been held (0 if idle).
+func (s *Session) BusyFor() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy {
+		return 0
+	}
+	return time.Since(s.busySince)
+}
+
 func (s *Session) Unlock(gen uint64) {
 	s.unlock(true, gen)
 }

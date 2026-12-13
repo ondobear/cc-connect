@@ -604,6 +604,16 @@ type AgentSessionCanceller interface {
 	CancelTurn() error
 }
 
+// AgentTurnActivity is an optional interface reporting whether the agent
+// subprocess is currently inside a turn (a user message was delivered and its
+// terminating result has not arrived yet). interrupt-on-new-message uses it to
+// avoid "cancelling" a turn that has not actually started, which used to make
+// CancelTurn return nil without interrupting anything and let two messages run
+// concurrently against the same agent process.
+type AgentTurnActivity interface {
+	TurnActive() bool
+}
+
 // CommandProvider is an optional interface for agents that expose custom slash
 // commands via local files (e.g. .claude/commands/*.md). The engine scans the
 // returned directories for *.md files and registers them as slash commands.

@@ -93,6 +93,12 @@ const (
 	messageRecallPollInterval  = 2 * time.Second
 	messageRecallProbeCooldown = time.Minute
 	recalledStopLockWait       = 2 * time.Second
+	interruptLockWait          = 15 * time.Second
+	// interruptMinTurnAge: a turn younger than this is not interrupted — the
+	// new message is queued instead. Platforms that poll in batches (weixin)
+	// deliver several messages in the same millisecond; without this guard
+	// the second one "interrupts" the first before it ever reached the agent.
+	interruptMinTurnAge = 3 * time.Second
 )
 
 // VersionInfo is set by main at startup so that /version works.
@@ -150,6 +156,23 @@ func ConsumeRestartNotify(dataDir string) *RestartRequest {
 func (e *Engine) SendRestartNotification(platformName, sessionKey string) {
 	req := &RestartRequest{Platform: platformName, SessionKey: sessionKey}
 	e.SetPendingRestartNotify(req)
+}
+
+// OwnsSessionKey reports whether this engine (project) has a session stored
+// under sessionKey. Used after restart so only the project that owns the
+// session sends the "restart succeeded" message; two projects sharing one
+// Feishu bot would otherwise both send it.
+func (e *Engine) OwnsSessionKey(sessionKey string) bool {
+	if e.sessions == nil || sessionKey == "" {
+		return false
+	}
+	idToKey, _ := e.sessions.SessionKeyMap()
+	for _, k := range idToKey {
+		if k == sessionKey {
+			return true
+		}
+	}
+	return false
 }
 
 // SetPendingRestartNotify queues a restart notification for dispatch
@@ -428,6 +451,8 @@ type Engine struct {
 	agentSessionIdleTimeoutNanos atomic.Int64
 	agentSessionIdleSeq          atomic.Uint64
 	maxQueuedMessages            int
+	interruptOnNewMessage        bool // busy session: interrupt the running turn instead of queueing
+	steerOnNewMessage            bool // busy session: write the message into the running turn
 	dirHistory                   *DirHistory
 	baseWorkDir                  string
 	projectState                 *ProjectStateStore
@@ -1517,6 +1542,55 @@ func (e *Engine) stopHookEventType() HookEventType {
 		return v
 	}
 	return HookEventSessionEnded
+}
+
+// SetInterruptOnNewMessage makes a user message that arrives while the
+// session is busy interrupt the running turn (like /stop, process and context
+// kept) and then run as a fresh turn, instead of waiting in the queue.
+// Only agents implementing AgentSessionCanceller are affected.
+func (e *Engine) SetInterruptOnNewMessage(on bool) {
+	e.interruptOnNewMessage = on
+}
+
+// SetSteerOnNewMessage makes a user message that arrives while the agent is
+// mid-turn go straight into that turn instead of the queue. Only agents
+// implementing AgentTurnActivity are affected (claudecode).
+func (e *Engine) SetSteerOnNewMessage(on bool) {
+	e.steerOnNewMessage = on
+}
+
+// steerIntoRunningTurn writes msg into the agent's running turn. Claude Code
+// in stream-json mode picks a mid-turn user message up at its next step
+// (same as typing in the terminal while it works); the reply comes out of
+// the running turn's result, so this message gets no reply of its own unless
+// the CLI decides to run it as a follow-up turn, which the unsolicited reader
+// relays. Returns false when the message should take the normal path.
+func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveState, session *Session, sessions *SessionManager) bool {
+	if msg.Audio != nil || strings.HasPrefix(strings.TrimSpace(msg.Content), "/") {
+		return false
+	}
+	ta, ok := st.agentSession.(AgentTurnActivity)
+	if !ok || !ta.TurnActive() {
+		return false
+	}
+	st.mu.Lock()
+	stale := e.isStaleUserMessageLocked(st, msg.UserMessageTimeMs)
+	st.mu.Unlock()
+	if stale {
+		return false
+	}
+	prompt := e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+	if err := st.agentSession.Send(prompt, msg.MessageID, msg.Images, msg.Files); err != nil {
+		slog.Warn("steer-on-new-message: send failed; queueing", "session", msg.SessionKey, "error", err)
+		return false
+	}
+	slog.Info("steer-on-new-message: delivered into running turn", "session", msg.SessionKey, "msg_id", msg.MessageID)
+	session.AddHistory("user", msg.Content)
+	sessions.Save()
+	session.TouchUserActivity()
+	runMessageAccepted(msg)
+	e.reply(p, msg.ReplyCtx, "💬 已插话，AI 会在下一步看到")
+	return true
 }
 
 // SetMaxQueuedMessages sets the per-session message queue depth.
@@ -3381,6 +3455,45 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			}
 		}
 		// ── end self-heal; queueing path below is unchanged ────────────────
+		// ── steer-on-new-message (custom 2026-12-03) ───────────────────────
+		if e.steerOnNewMessage && agentAlive && st.agentSession != nil {
+			if e.steerIntoRunningTurn(p, msg, st, session, sessions) {
+				return
+			}
+		}
+		// ── interrupt-on-new-message (custom 2026-12-03) ───────────────────
+		// Terminal-like barge-in: cancel the running turn gracefully (the
+		// same path /stop uses — process and conversation context kept),
+		// then take the freed lock and run this message as a new turn.
+		// Falls through to normal queueing if anything does not line up.
+		if e.interruptOnNewMessage && !e.steerOnNewMessage && agentAlive && st.agentSession != nil {
+			// Only barge in on a turn that is really running inside the agent
+			// and is not a sibling from the same delivery batch. Otherwise
+			// CancelTurn is a no-op, the lock gets force-released and the two
+			// messages race into one agent turn (one of the replies is lost).
+			turnRunning := true
+			if ta, ok := st.agentSession.(AgentTurnActivity); ok {
+				turnRunning = ta.TurnActive()
+			}
+			age := session.BusyFor()
+			if !turnRunning || age < interruptMinTurnAge {
+				slog.Info("interrupt-on-new-message: skipped, queueing instead",
+					"session", msg.SessionKey, "turn_active", turnRunning, "turn_age", age.Round(time.Millisecond))
+			} else if _, ok := st.agentSession.(AgentSessionCanceller); ok {
+				slog.Info("interrupt-on-new-message: cancelling running turn",
+					"session", msg.SessionKey, "interactive_key", interactiveKey)
+				if e.stopInteractiveSessionWithOptions(interactiveKey, false) {
+					if g, ok := e.waitForSessionLock(session, interruptLockWait); ok {
+						lockGen = g
+						e.reply(p, msg.ReplyCtx, "⚡ 已打断上一条，处理新消息")
+						goto sessionLocked
+					}
+					slog.Warn("interrupt-on-new-message: lock not free after cancel; queueing",
+						"session", msg.SessionKey)
+				}
+			}
+		}
+		// ── end interrupt-on-new-message ───────────────────────────────────
 		// Session is busy — try to queue the message for the running turn
 		// so the agent processes it immediately after the current turn ends.
 		if e.queueMessageForBusySession(p, msg, interactiveKey) {
@@ -7157,6 +7270,17 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				slog.Debug("tts: not enabled", "tts_nil", e.tts == nil, "enabled", e.tts != nil && e.tts.Enabled, "tts_obj_nil", e.tts == nil || e.tts.TTS == nil)
 			}
 
+			// A reasoning_extraction refusal leaves the flagged text in the agent
+			// session, so every later turn in it is refused too. Reset it the same
+			// way /new does and tell the user to ask again.
+			if isReasoningExtractionRefusal(baseResponse) {
+				if pendingSend != nil {
+					<-pendingSend
+				}
+				e.resetSessionAfterRefusal(state, sessions, sessionKey, session.ID)
+				return
+			}
+
 			// Auto-compress after finishing a turn, before sending any queued messages.
 			if triggerAutoCompress {
 				compressor, ok := e.agent.(ContextCompressor)
@@ -8256,6 +8380,40 @@ func (e *Engine) handleWorkspaceCommand(p Platform, msg *Message, args []string)
 	default:
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgWsUsage))
 	}
+}
+
+// isReasoningExtractionRefusal reports whether a turn reply is the Claude Code
+// error that Anthropic's safeguards return for the [reasoning_extraction]
+// category ("API Error: ... safeguards flagged this message").
+func isReasoningExtractionRefusal(text string) bool {
+	return strings.Contains(text, "safeguards flagged") && strings.Contains(text, "reasoning_extraction")
+}
+
+// resetSessionAfterRefusal drops the agent session and history of the session
+// that got a reasoning_extraction refusal, opens a new session for the same
+// chat, and tells the user. Queued messages are dropped like with /new because
+// they would run in the flagged session.
+func (e *Engine) resetSessionAfterRefusal(state *interactiveState, sessions *SessionManager, sessionKey, sessionID string) {
+	state.mu.Lock()
+	p, replyCtx := state.platform, state.replyCtx
+	state.mu.Unlock()
+	e.cleanupInteractiveStateForNew(sessionKey, state)
+
+	// sessionKey can be "<workspace>:<chat key>" in multi-workspace mode;
+	// SessionManager stores the chat key, so look it up by session ID.
+	idToKey, _ := sessions.SessionKeyMap()
+	userKey := idToKey[sessionID]
+	if userKey == "" {
+		slog.Warn("reasoning_extraction refusal: session owner not found, reset skipped", "session", sessionID)
+		return
+	}
+	old := sessions.GetOrCreateActive(userKey)
+	old.SetAgentSessionID("", "")
+	old.ClearHistory()
+	sessions.Save()
+	sessions.NewSession(userKey, "")
+	slog.Warn("reasoning_extraction refusal: session reset", "old_session", sessionID, "session_key", userKey)
+	e.send(p, replyCtx, e.i18n.T(MsgRefusalSessionReset))
 }
 
 func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
