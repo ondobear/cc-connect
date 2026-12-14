@@ -1543,6 +1543,47 @@ func (e *Engine) SetSteerOnNewMessage(on bool) {
 	e.steerOnNewMessage = on
 }
 
+// A slow model makes a chat look dead: the turn keeps running for minutes and,
+// in quiet mode, nothing is sent until the final reply. These notices break
+// the silence a few times at most.
+const (
+	turnProgressFirstDelay = 1 * time.Minute
+	turnProgressInterval   = 2 * time.Minute
+	turnProgressMax        = 3
+)
+
+// watchTurnProgress posts "still working" notices while this turn runs long.
+// It stops when the turn ends, when the cap is reached, or on shutdown. The
+// busy check keeps a notice from trailing a reply that already went out.
+func (e *Engine) watchTurnProgress(p Platform, msg *Message, session *Session) func() {
+	return e.watchTurnProgressWith(p, msg, session, turnProgressFirstDelay, turnProgressInterval, turnProgressMax)
+}
+
+// watchTurnProgressWith is watchTurnProgress with explicit timing, so tests can
+// exercise the stop conditions without waiting minutes.
+func (e *Engine) watchTurnProgressWith(p Platform, msg *Message, session *Session, first, interval time.Duration, max int) func() {
+	done := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(first)
+		defer timer.Stop()
+		for sent := 1; sent <= max; sent++ {
+			select {
+			case <-done:
+				return
+			case <-e.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if !session.Busy() {
+				return
+			}
+			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgTurnStillRunning, int(session.BusyFor().Minutes())))
+			timer.Reset(interval)
+		}
+	}()
+	return func() { close(done) }
+}
+
 // steerIntoRunningTurn writes msg into the agent's running turn. Claude Code
 // in stream-json mode picks a mid-turn user message up at its next step
 // (same as typing in the terminal while it works); Codex app-server takes it
@@ -1584,7 +1625,7 @@ func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveS
 	sessions.Save()
 	session.TouchUserActivity()
 	runMessageAccepted(msg)
-	e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSteerDelivered))
+	e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSteerDelivered, int(session.BusyFor().Minutes())))
 	return true
 }
 
@@ -4448,6 +4489,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 
 	turnStart := time.Now()
+	stopTurnProgress := e.watchTurnProgress(p, msg, session)
+	defer stopTurnProgress()
 
 	e.i18n.DetectAndSet(msg.Content)
 	session.AddHistory("user", msg.Content)

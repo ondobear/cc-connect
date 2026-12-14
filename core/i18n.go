@@ -579,6 +579,7 @@ const (
 	MsgInterruptDelivered MsgKey = "interrupt_delivered"
 	MsgStaleLockRecovered MsgKey = "stale_lock_recovered"
 	MsgPermissionExpired  MsgKey = "permission_expired"
+	MsgTurnStillRunning   MsgKey = "turn_still_running"
 
 	// Agent-emitted notices. Agents render these through LocalizedMessage so a
 	// notice written by the agent layer still follows the operator's language.
@@ -3436,11 +3437,18 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "❌ No hay sesión #%d",
 	},
 	MsgSteerDelivered: {
-		LangEnglish:            "💬 Steered into the running turn; the agent sees it at its next step",
-		LangChinese:            "💬 已插话，AI 会在下一步看到",
-		LangTraditionalChinese: "💬 已插話，AI 會在下一步看到",
-		LangJapanese:           "💬 実行中のターンに差し込みました。次のステップで確認されます",
-		LangSpanish:            "💬 Inyectado en el turno en curso; el agente lo verá en el siguiente paso",
+		LangEnglish:            "💬 Queued into the running turn (it has been running %d min); it gets to it when the current step is done",
+		LangChinese:            "💬 已插话（当前任务已运行 %d 分钟），会在当前这一轮结束后处理",
+		LangTraditionalChinese: "💬 已插話（目前任務已執行 %d 分鐘），會在這一輪結束後處理",
+		LangJapanese:           "💬 実行中のターンに差し込みました（現在 %d 分経過）。このターンが終わってから処理されます",
+		LangSpanish:            "💬 Añadido al turno en curso (lleva %d min); se atenderá al terminar este paso",
+	},
+	MsgTurnStillRunning: {
+		LangEnglish:            "⏳ Still working — %d minutes so far. The model is slow right now; I'll reply as soon as it finishes.",
+		LangChinese:            "⏳ 仍在处理，已运行 %d 分钟。模型这次比较慢，一有结果就回你。",
+		LangTraditionalChinese: "⏳ 仍在處理，已執行 %d 分鐘。模型這次比較慢，有結果就回你。",
+		LangJapanese:           "⏳ 処理中です（%d 分経過）。今回のモデルは遅めです。終わり次第返信します。",
+		LangSpanish:            "⏳ Sigo trabajando: %d minutos. El modelo está lento ahora; responderé en cuanto termine.",
 	},
 	MsgInterruptDelivered: {
 		LangEnglish:            "⚡ Interrupted the previous turn; processing the new message",
