@@ -614,6 +614,14 @@ type AgentTurnActivity interface {
 	TurnActive() bool
 }
 
+// TurnSteerer is an optional interface for agents that can add a user message
+// to the turn that is currently running (Codex app-server turn/steer). It must
+// never start a new turn: false means no turn was running and the caller should
+// take the normal queueing path. Agents without it are steered through Send.
+type TurnSteerer interface {
+	SteerTurn(prompt, messageID string, images []ImageAttachment, files []FileAttachment) (bool, error)
+}
+
 // CommandProvider is an optional interface for agents that expose custom slash
 // commands via local files (e.g. .claude/commands/*.md). The engine scans the
 // returned directories for *.md files and registers them as slash commands.

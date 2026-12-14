@@ -2098,15 +2098,7 @@ func configureSessionAgents(engine *core.Engine, dataDir string, proj config.Pro
 			return fmt.Errorf("session_agents.%s must be a table", name)
 		}
 		create := func() (core.Agent, error) {
-			opts := make(map[string]any, len(settings)+4)
-			for k, v := range settings {
-				opts[k] = v
-			}
-			opts["work_dir"] = workDir
-			opts["list_extra_dirs"] = proj.Agent.Options["list_extra_dirs"]
-			opts["cc_data_dir"] = dataDir
-			opts["cc_project"] = proj.Name
-			return core.CreateAgent(name, opts)
+			return core.CreateAgent(name, sessionAgentOptions(name, settings, workDir, dataDir, proj))
 		}
 		store := sessionStorePath(dataDir, proj.Name+"."+name, workDir)
 		if err := engine.AddSessionAgent(create, store); err != nil {
@@ -2114,6 +2106,25 @@ func configureSessionAgents(engine *core.Engine, dataDir string, proj config.Pro
 		}
 	}
 	return nil
+}
+
+// sessionAgentOptions builds an alternate agent's options from its own table.
+// Codex in a shared chat runs on app-server unless backend is set explicitly:
+// only app-server can steer a running turn and fork a thread that another
+// Codex process holds open.
+func sessionAgentOptions(name string, settings map[string]any, workDir, dataDir string, proj config.ProjectConfig) map[string]any {
+	opts := make(map[string]any, len(settings)+5)
+	for k, v := range settings {
+		opts[k] = v
+	}
+	if _, set := opts["backend"]; name == "codex" && !set {
+		opts["backend"] = "app_server"
+	}
+	opts["work_dir"] = workDir
+	opts["list_extra_dirs"] = proj.Agent.Options["list_extra_dirs"]
+	opts["cc_data_dir"] = dataDir
+	opts["cc_project"] = proj.Name
+	return opts
 }
 
 func wireAgentProviders(agent core.Agent, agentCfg config.AgentConfig) providerWiringResult {

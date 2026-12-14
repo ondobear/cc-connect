@@ -207,6 +207,10 @@ type appServerSession struct {
 	turnRevision uint64 // terminal notifications can precede the turn/start response
 	preambleSent bool
 
+	// forkedFrom is the thread that could not be resumed because another
+	// Codex process holds its writer lock; the session runs on a fork of it.
+	forkedFrom string
+
 	runtimeMu sync.RWMutex
 	usage     *core.UsageReport
 	context   *core.ContextUsage
@@ -406,6 +410,9 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 
 		var resp threadResumeResponse
 		if err := s.request("thread/resume", params, &resp); err != nil {
+			if isActiveWriterConflict(err) {
+				return s.forkThread(resumeID, err)
+			}
 			return err
 		}
 		if resp.Thread.ID == "" {

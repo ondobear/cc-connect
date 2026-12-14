@@ -93,7 +93,7 @@ cmd = [%q]
 model = "primary-model"
 mode = "bypassPermissions"
 list_extra_dirs = [%q]
-session_agents.codex = { cmd = [%q, "-test.run=^TestSessionAgentCLIHelper$", "--"], codex_home = %q, mode = "suggest" }
+session_agents.codex = { cmd = [%q, "-test.run=^TestSessionAgentCLIHelper$", "--"], codex_home = %q, mode = "suggest", backend = "exec" }
 [[projects.platforms]]
 type = "local-test"
 `, dir, exe, extra, exe, home)
@@ -138,5 +138,24 @@ type = "local-test"
 		if reply := p.request(t, e, tc.command); !strings.Contains(reply, tc.want) {
 			t.Fatalf("%s: %q, want %q", tc.command, reply, tc.want)
 		}
+	}
+}
+
+// Codex in a shared chat defaults to app-server (steer + fork); an explicit
+// backend wins, and Claude options are never given a backend.
+func TestSessionAgentOptions_CodexDefaultsToAppServer(t *testing.T) {
+	proj := config.ProjectConfig{Name: "pc"}
+	proj.Agent.Options = map[string]any{"list_extra_dirs": []any{"x"}}
+	opts := sessionAgentOptions("codex", map[string]any{"mode": "suggest"}, "/w", "/d", proj)
+	if opts["backend"] != "app_server" || opts["mode"] != "suggest" || opts["work_dir"] != "/w" {
+		t.Fatalf("codex opts = %v, want backend=app_server mode kept", opts)
+	}
+	opts = sessionAgentOptions("codex", map[string]any{"backend": "exec"}, "/w", "/d", proj)
+	if opts["backend"] != "exec" {
+		t.Fatalf("explicit backend overridden: %v", opts["backend"])
+	}
+	opts = sessionAgentOptions("claudecode", map[string]any{"mode": "default"}, "/w", "/d", proj)
+	if _, ok := opts["backend"]; ok {
+		t.Fatal("claudecode must not get a backend option")
 	}
 }

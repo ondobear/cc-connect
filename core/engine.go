@@ -1538,17 +1538,18 @@ func (e *Engine) SetInterruptOnNewMessage(on bool) {
 
 // SetSteerOnNewMessage makes a user message that arrives while the agent is
 // mid-turn go straight into that turn instead of the queue. Only agents
-// implementing AgentTurnActivity are affected (claudecode).
+// implementing AgentTurnActivity are affected (claudecode, codex app_server).
 func (e *Engine) SetSteerOnNewMessage(on bool) {
 	e.steerOnNewMessage = on
 }
 
 // steerIntoRunningTurn writes msg into the agent's running turn. Claude Code
 // in stream-json mode picks a mid-turn user message up at its next step
-// (same as typing in the terminal while it works); the reply comes out of
-// the running turn's result, so this message gets no reply of its own unless
-// the CLI decides to run it as a follow-up turn, which the unsolicited reader
-// relays. Returns false when the message should take the normal path.
+// (same as typing in the terminal while it works); Codex app-server takes it
+// through turn/steer. The reply comes out of the running turn's result, so
+// this message gets no reply of its own unless the CLI decides to run it as a
+// follow-up turn, which the unsolicited reader relays. Returns false when the
+// message should take the normal path.
 func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveState, session *Session, sessions *SessionManager) bool {
 	if msg.Audio != nil || strings.HasPrefix(strings.TrimSpace(msg.Content), "/") {
 		return false
@@ -1564,7 +1565,15 @@ func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveS
 		return false
 	}
 	prompt := e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-	if err := st.agentSession.Send(prompt, msg.MessageID, msg.Images, msg.Files); err != nil {
+	if steerer, ok := st.agentSession.(TurnSteerer); ok {
+		// The turn can end between TurnActive and the write; a steer-only
+		// call then reports false instead of opening an unread new turn.
+		delivered, err := steerer.SteerTurn(prompt, msg.MessageID, msg.Images, msg.Files)
+		if err != nil || !delivered {
+			slog.Warn("steer-on-new-message: turn not steerable; queueing", "session", msg.SessionKey, "error", err)
+			return false
+		}
+	} else if err := st.agentSession.Send(prompt, msg.MessageID, msg.Images, msg.Files); err != nil {
 		slog.Warn("steer-on-new-message: send failed; queueing", "session", msg.SessionKey, "error", err)
 		return false
 	}
