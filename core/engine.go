@@ -1565,16 +1565,18 @@ func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveS
 		return false
 	}
 	prompt := e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-	if steerer, ok := st.agentSession.(TurnSteerer); ok {
-		// The turn can end between TurnActive and the write; a steer-only
-		// call then reports false instead of opening an unread new turn.
-		delivered, err := steerer.SteerTurn(prompt, msg.MessageID, msg.Images, msg.Files)
-		if err != nil || !delivered {
-			slog.Warn("steer-on-new-message: turn not steerable; queueing", "session", msg.SessionKey, "error", err)
-			return false
-		}
-	} else if err := st.agentSession.Send(prompt, msg.MessageID, msg.Images, msg.Files); err != nil {
-		slog.Warn("steer-on-new-message: send failed; queueing", "session", msg.SessionKey, "error", err)
+	steerer, ok := st.agentSession.(TurnSteerer)
+	if !ok {
+		// Every agent that reports turn activity also implements TurnSteerer.
+		// An agent without it must not be steered through a plain Send: that
+		// would open a second turn while the first one is still running.
+		return false
+	}
+	// The turn can end between TurnActive and the write; a steer-only call
+	// then reports false instead of opening an unread new turn.
+	delivered, err := steerer.SteerTurn(prompt, msg.MessageID, msg.Images, msg.Files)
+	if err != nil || !delivered {
+		slog.Warn("steer-on-new-message: turn not steerable; queueing", "session", msg.SessionKey, "error", err)
 		return false
 	}
 	slog.Info("steer-on-new-message: delivered into running turn", "session", msg.SessionKey, "msg_id", msg.MessageID)
@@ -1582,7 +1584,7 @@ func (e *Engine) steerIntoRunningTurn(p Platform, msg *Message, st *interactiveS
 	sessions.Save()
 	session.TouchUserActivity()
 	runMessageAccepted(msg)
-	e.reply(p, msg.ReplyCtx, "💬 已插话，AI 会在下一步看到")
+	e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSteerDelivered))
 	return true
 }
 
@@ -3442,7 +3444,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 				dumpStaleLockStacks(msg.SessionKey)
 				if g, ok := session.TryLock(); ok {
 					lockGen = g
-					e.reply(p, msg.ReplyCtx, fmt.Sprintf("⚠️ 会话卡锁已自动恢复（进程已退出但锁未释放，挂了 %s），本条消息继续处理。", heldFor))
+					e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgStaleLockRecovered, heldFor))
 					goto sessionLocked
 				}
 			}
@@ -3478,7 +3480,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 				if e.stopInteractiveSessionWithOptions(interactiveKey, false) {
 					if g, ok := e.waitForSessionLock(session, interruptLockWait); ok {
 						lockGen = g
-						e.reply(p, msg.ReplyCtx, "⚡ 已打断上一条，处理新消息")
+						e.reply(p, msg.ReplyCtx, e.i18n.T(MsgInterruptDelivered))
 						goto sessionLocked
 					}
 					slog.Warn("interrupt-on-new-message: lock not free after cancel; queueing",

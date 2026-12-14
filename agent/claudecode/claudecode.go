@@ -17,9 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/agent/internal/sessiondirs"
+	"github.com/chenhg5/cc-connect/agent/internal/sessionlist"
 	"github.com/chenhg5/cc-connect/agent/internal/skillroots"
 	"github.com/chenhg5/cc-connect/core"
 	"golang.org/x/text/unicode/norm"
@@ -672,12 +672,7 @@ func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, erro
 		sessions = append(sessions, s)
 	}
 
-	sort.Slice(sessions, func(i, j int) bool {
-		if sessions[i].ModifiedAt.Equal(sessions[j].ModifiedAt) {
-			return sessions[i].ID < sessions[j].ID
-		}
-		return sessions[i].ModifiedAt.After(sessions[j].ModifiedAt)
-	})
+	sessionlist.Sort(sessions)
 
 	return sessions, nil
 }
@@ -829,7 +824,7 @@ func listSessionsInExtraDirs(configHome string, extraDirs []string) ([]core.Agen
 			if abs, err := filepath.Abs(cwd); err == nil {
 				cwd = abs
 			}
-			if info, err := os.Stat(cwd); err == nil && info.IsDir() && pathUnderAny(cwd, extraDirs) {
+			if info, err := os.Stat(cwd); err == nil && info.IsDir() && sessiondirs.UnderAny(cwd, extraDirs) {
 				workDir = cwd
 			}
 		}
@@ -929,19 +924,11 @@ func scanSessionMetaLite(path string) (summary string, count int, cwd string) {
 	}
 	summary = stripXMLTags(summary)
 	summary = strings.TrimSpace(summary)
-	if utf8.RuneCountInString(summary) > 40 {
-		summary = string([]rune(summary)[:40]) + "..."
-	}
+	summary, _ = sessionlist.Clip(summary, 40)
 	return summary, count, cwd
 }
 
 var sessionAITitleRe = regexp.MustCompile(`"aiTitle":"((?:[^"\\]|\\.)*)"`)
-
-// pathUnderAny reports whether p is dir or lives under one of dirs.
-// Comparison is case-insensitive on Windows.
-func pathUnderAny(p string, dirs []string) bool {
-	return sessiondirs.UnderAny(p, dirs)
-}
 
 // findSessionFileIn returns the transcript path for sessionID. It looks in
 // the project directory derived from workDir first, then in the project
@@ -1084,9 +1071,7 @@ func scanSessionMeta(path string) (string, int) {
 	}
 	summary = stripXMLTags(summary)
 	summary = strings.TrimSpace(summary)
-	if utf8.RuneCountInString(summary) > 40 {
-		summary = string([]rune(summary)[:40]) + "..."
-	}
+	summary, _ = sessionlist.Clip(summary, 40)
 	return summary, count
 }
 

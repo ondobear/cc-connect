@@ -10,11 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/chenhg5/cc-connect/agent/internal/sessiondirs"
+	"github.com/chenhg5/cc-connect/agent/internal/sessionlist"
 	"github.com/chenhg5/cc-connect/core"
 )
 
@@ -152,9 +152,7 @@ func listCodexSessions(ctx context.Context, dirs sessionDirs, codexHome string, 
 		info, firstPrompt := parseCodexSessionFileDetail(f, dirs, prefixes)
 		if info != nil {
 			if title := sessionTitles[info.ID]; title != "" {
-				if titleRunes := []rune(title); len(titleRunes) > 60 {
-					title = string(titleRunes[:60]) + "..."
-				}
+				title, _ = sessionlist.Clip(title, 60)
 				info.Summary = title
 			}
 			// Codex can split one logical session across multiple rollout files.
@@ -188,12 +186,7 @@ func listCodexSessions(ctx context.Context, dirs sessionDirs, codexHome string, 
 		sessions = append(sessions, aggregate.info)
 	}
 
-	sort.Slice(sessions, func(i, j int) bool {
-		if sessions[i].ModifiedAt.Equal(sessions[j].ModifiedAt) {
-			return sessions[i].ID < sessions[j].ID
-		}
-		return sessions[i].ModifiedAt.After(sessions[j].ModifiedAt)
-	})
+	sessionlist.Sort(sessions)
 
 	return sessions, nil
 }

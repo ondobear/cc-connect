@@ -49,6 +49,7 @@ type Agent struct {
 	codexHome             string
 	systemPrompt          string
 	appendPrompt          string
+	lang                  core.Language // operator language for agent-emitted notices
 	cmd                   string   // explicit CLI command; empty enables discovery
 	cliExtraArgs          []string // extra args parsed from cmd after the binary
 	providers             []core.ProviderConfig
@@ -77,6 +78,8 @@ func New(opts map[string]any) (core.Agent, error) {
 	codexHome, _ := opts["codex_home"].(string)
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendPrompt, _ := opts["append_system_prompt"].(string)
+	langRaw, _ := opts["language"].(string)
+	lang := core.NormalizeLanguageString(langRaw)
 	mode = normalizeMode(mode)
 	backend = normalizeBackend(backend)
 	appServerURL = normalizeAppServerURL(appServerURL)
@@ -135,6 +138,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		codexHome:               strings.TrimSpace(codexHome),
 		systemPrompt:            strings.TrimSpace(systemPrompt),
 		appendPrompt:            strings.TrimSpace(appendPrompt),
+		lang:                    lang,
 		requestUserInputTimeout: requestUserInputTimeout,
 		cmd:                     cmd,
 		cliExtraArgs:            cliExtraArgs,
@@ -607,7 +611,7 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	}
 
 	if backend == "app_server" {
-		return newAppServerSession(ctx, cliBin, cliExtraArgs, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, systemPrompt, appendPrompt, permissionProfile, requestUserInputTimeout)
+		return newAppServerSession(ctx, cliBin, cliExtraArgs, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, systemPrompt, appendPrompt, permissionProfile, requestUserInputTimeout, a.lang)
 	}
 	if codexHome != "" {
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)

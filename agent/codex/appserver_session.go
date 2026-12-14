@@ -169,6 +169,9 @@ type appServerSession struct {
 	extraEnv          []string
 	codexHome         string
 	promptPreamble    string
+	// lang renders agent-emitted notices (e.g. the fork warning) in the
+	// operator's configured language. Empty means English.
+	lang core.Language
 
 	// requestUserInputTimeout bounds the wait for an AskUserQuestion answer;
 	// <= 0 means defaultRequestUserInputTimeout.
@@ -236,7 +239,7 @@ func (s *appServerSession) userInputTimeout() time.Duration {
 }
 
 // newAppServerSession connects to Codex and verifies the requested permissions before returning a usable session.
-func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, systemPrompt string, appendPrompt string, permissionProfile string, requestUserInputTimeout time.Duration) (*appServerSession, error) {
+func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, systemPrompt string, appendPrompt string, permissionProfile string, requestUserInputTimeout time.Duration, lang core.Language) (*appServerSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &appServerSession{
 		cliBin:                  cliBin,
@@ -253,6 +256,7 @@ func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []stri
 		codexHome:               strings.TrimSpace(codexHome),
 		promptPreamble:          buildCodexPromptPreamble(systemPrompt, appendPrompt),
 		requestUserInputTimeout: requestUserInputTimeout,
+		lang:                    lang,
 		events:                  make(chan core.Event, 128),
 		ctx:                     sessionCtx,
 		cancel:                  cancel,

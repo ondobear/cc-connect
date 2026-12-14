@@ -204,22 +204,3 @@ func TestScanSessionMetaLiteTailMessageCount(t *testing.T) {
 	}
 }
 
-func TestPathUnderAny(t *testing.T) {
-	root := t.TempDir()
-	extra := filepath.Join(root, "aivideo")
-	inside := filepath.Join(extra, "项目", "第2段")
-	outside := filepath.Join(root, "other")
-
-	if !pathUnderAny(extra, []string{extra}) {
-		t.Errorf("exact dir should match")
-	}
-	if !pathUnderAny(inside, []string{extra}) {
-		t.Errorf("subdir should match")
-	}
-	if pathUnderAny(outside, []string{extra}) {
-		t.Errorf("sibling dir should not match")
-	}
-	if pathUnderAny(extra+"2", []string{extra}) {
-		t.Errorf("prefix-only sibling should not match")
-	}
-}

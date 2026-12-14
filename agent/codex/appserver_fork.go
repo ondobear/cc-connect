@@ -71,7 +71,7 @@ func (s *appServerSession) StartupWarning() string {
 	if from == "" {
 		return ""
 	}
-	return fmt.Sprintf("🔀 原 Codex 会话 %s 正在别处打开（占用写锁），已自动分叉出新会话 %s 继续，上下文已继承。",
+	return core.LocalizedMessage(s.lang, core.MsgCodexForkedThread,
 		shortThreadID(from), shortThreadID(s.CurrentSessionID()))
 }
 

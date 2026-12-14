@@ -91,6 +91,18 @@ func NormalizeLanguageString(s string) Language {
 	}
 }
 
+// LocalizedMessage renders a built-in message in lang without constructing an
+// I18n. The agent packages use it for notices they emit themselves (a session
+// that had to be forked, for example), so those notices follow the operator's
+// language instead of hard-coding one.
+func LocalizedMessage(lang Language, key MsgKey, args ...any) string {
+	text := i18nT(lang, key)
+	if len(args) == 0 {
+		return text
+	}
+	return fmt.Sprintf(text, args...)
+}
+
 func isChinese(r rune) bool {
 	return (r >= 0x4E00 && r <= 0x9FFF) ||
 		(r >= 0x3400 && r <= 0x4DBF) ||
@@ -560,6 +572,16 @@ const (
 	MsgSwitchSuccess   MsgKey = "switch_success"
 	MsgSwitchNoMatch   MsgKey = "switch_no_match"
 	MsgSwitchNoSession MsgKey = "switch_no_session"
+
+	// Busy-session delivery: the two ways a message can go into a turn that is
+	// already running (steer = append, interrupt = cancel and re-run).
+	MsgSteerDelivered     MsgKey = "steer_delivered"
+	MsgInterruptDelivered MsgKey = "interrupt_delivered"
+	MsgStaleLockRecovered MsgKey = "stale_lock_recovered"
+
+	// Agent-emitted notices. Agents render these through LocalizedMessage so a
+	// notice written by the agent layer still follows the operator's language.
+	MsgCodexForkedThread MsgKey = "codex_forked_thread"
 
 	MsgCommandTimeout MsgKey = "command_timeout"
 
@@ -3411,6 +3433,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 沒有第 %d 個會話",
 		LangJapanese:           "❌ セッション #%d が見つかりません",
 		LangSpanish:            "❌ No hay sesión #%d",
+	},
+	MsgSteerDelivered: {
+		LangEnglish:            "💬 Steered into the running turn; the agent sees it at its next step",
+		LangChinese:            "💬 已插话，AI 会在下一步看到",
+		LangTraditionalChinese: "💬 已插話，AI 會在下一步看到",
+		LangJapanese:           "💬 実行中のターンに差し込みました。次のステップで確認されます",
+		LangSpanish:            "💬 Inyectado en el turno en curso; el agente lo verá en el siguiente paso",
+	},
+	MsgInterruptDelivered: {
+		LangEnglish:            "⚡ Interrupted the previous turn; processing the new message",
+		LangChinese:            "⚡ 已打断上一条，处理新消息",
+		LangTraditionalChinese: "⚡ 已打斷上一條，處理新訊息",
+		LangJapanese:           "⚡ 前のターンを中断しました。新しいメッセージを処理します",
+		LangSpanish:            "⚡ Turno anterior interrumpido; procesando el nuevo mensaje",
+	},
+	MsgStaleLockRecovered: {
+		LangEnglish:            "⚠️ Recovered a stuck session lock (the process exited without releasing it, held %s). Continuing with this message.",
+		LangChinese:            "⚠️ 会话卡锁已自动恢复（进程已退出但锁未释放，挂了 %s），本条消息继续处理。",
+		LangTraditionalChinese: "⚠️ 會話卡鎖已自動恢復（進程已退出但鎖未釋放，已 %s），本則訊息繼續處理。",
+		LangJapanese:           "⚠️ セッションのロックを自動復旧しました（プロセスは終了していますがロックが解放されていません、%s）。このメッセージの処理を続けます。",
+		LangSpanish:            "⚠️ Se recuperó el bloqueo de sesión (el proceso terminó sin liberarlo, %s). Continúo con este mensaje.",
+	},
+	MsgCodexForkedThread: {
+		LangEnglish:            "🔀 Codex session %s is open elsewhere (writer lock held), so I forked a new session %s and carried the context over.",
+		LangChinese:            "🔀 原 Codex 会话 %s 正在别处打开（占用写锁），已自动分叉出新会话 %s 继续，上下文已继承。",
+		LangTraditionalChinese: "🔀 原 Codex 會話 %s 正在別處打開（佔用寫鎖），已自動分叉出新會話 %s 繼續，上下文已繼承。",
+		LangJapanese:           "🔀 元の Codex セッション %s は別の場所で開いているため（書き込みロック）、新しいセッション %s にフォークして続行しました。コンテキストは引き継がれています。",
+		LangSpanish:            "🔀 La sesión de Codex %s está abierta en otro lugar (bloqueo de escritura); bifurqué a la sesión %s y conservé el contexto.",
 	},
 	MsgCommandTimeout: {
 		LangEnglish:            "⏰ Command timed out (60s): `%s`",

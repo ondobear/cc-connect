@@ -1554,11 +1554,33 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	// This is best effort: sending the prompt never waits for a response.
 	cs.requestAppliedSettings()
 
+	return cs.writeJSON(cs.userPayload(prompt, messageID, images, files))
+}
+
+// SteerTurn implements core.TurnSteerer: the same payload Send writes,
+// delivered into the turn that is already running. Claude Code in stream-json
+// mode reads a mid-turn user message at its next step, exactly like typing in
+// the terminal while it works. A steer never opens a turn of its own — with no
+// turn active it reports false and the engine queues the message instead.
+func (cs *claudeSession) SteerTurn(prompt, messageID string, images []core.ImageAttachment, files []core.FileAttachment) (bool, error) {
+	if !cs.alive.Load() || !cs.turnActive.Load() {
+		return false, nil
+	}
+	if err := cs.writeJSON(cs.userPayload(prompt, messageID, images, files)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// userPayload builds the stream-json "user" record for prompt plus attachments.
+// Send and SteerTurn share it, so a steered message carries images and files
+// exactly like a normal one.
+func (cs *claudeSession) userPayload(prompt string, messageID string, images []core.ImageAttachment, files []core.FileAttachment) map[string]any {
 	if len(images) == 0 && len(files) == 0 {
-		return cs.writeJSON(map[string]any{
+		return map[string]any{
 			"type":    "user",
 			"message": map[string]any{"role": "user", "content": prompt},
-		})
+		}
 	}
 
 	attachDir := filepath.Join(cs.workDir, ".cc-connect", "attachments")
@@ -1613,10 +1635,10 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 	}
 	parts = append(parts, map[string]any{"type": "text", "text": textPart})
 
-	return cs.writeJSON(map[string]any{
+	return map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": parts},
-	})
+	}
 }
 
 // RespondPermission writes a control_response to the Claude process stdin.

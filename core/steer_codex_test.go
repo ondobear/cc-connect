@@ -39,7 +39,8 @@ func (s *turnSteerSession) Send(string, string, []ImageAttachment, []FileAttachm
 	return nil
 }
 
-// sendOnlyTurnSession models Claude Code: TurnActive, steered through Send.
+// sendOnlyTurnSession reports turn activity but cannot take a mid-turn
+// message: there is no SteerTurn, and a plain Send would open a second turn.
 type sendOnlyTurnSession struct {
 	stubAgentSession
 	sent []string
@@ -120,14 +121,18 @@ func TestSteerIntoRunningTurn_SlashCommandNotSteered(t *testing.T) {
 	}
 }
 
-// Regression: Claude Code (no TurnSteerer) keeps being steered through Send.
-func TestSteerIntoRunningTurn_ClaudeStillUsesSend(t *testing.T) {
+// An agent that reports turn activity but has no TurnSteerer is queued, never
+// steered through Send: Send would open a second turn while the first runs.
+func TestSteerIntoRunningTurn_WithoutTurnSteererQueues(t *testing.T) {
 	agent := &sendOnlyTurnSession{}
 	e, p, st, s := steerFixture(agent)
-	if !e.steerIntoRunningTurn(p, steerMsg("换个方向"), st, s, e.sessions) {
-		t.Fatal("claude steer should be delivered")
+	if e.steerIntoRunningTurn(p, steerMsg("换个方向"), st, s, e.sessions) {
+		t.Fatal("an agent without TurnSteerer must take the normal queueing path")
 	}
-	if len(agent.sent) != 1 || !strings.Contains(agent.sent[0], "换个方向") {
-		t.Fatalf("sent = %v, want the message via Send", agent.sent)
+	if len(agent.sent) != 0 {
+		t.Fatalf("sent = %v, want no Send fallback", agent.sent)
+	}
+	if len(p.getSent()) != 0 {
+		t.Fatal("no acknowledgement for a message that was not steered")
 	}
 }
