@@ -899,6 +899,12 @@ type = "claudecode"
 work_dir = "/path/to/backend"
 mode = "default" # "default" | "acceptEdits" (edit) | "plan" | "auto" | "bypassPermissions" (yolo)
 
+# Optional: /list -claude and /list -codex in one chat. /switch selects a
+# transcript; browsing alone never changes the agent. Single workspace only.
+# 可选：在同一个聊天中分别列出 Claude 和 Codex 会话，用 /switch 选中后续聊。
+# list_extra_dirs = ["/path/to/other-projects"]  # include subdirectories / 包含子目录
+# session_agents.codex = { mode = "suggest" }  # read-only Codex / Codex 只读模式
+
 # Mode options / 模式说明:
 # - "default":            Every tool call requires user approval. / 每次工具调用都需要用户确认。
 # - "acceptEdits" (edit): File edit tools auto-approved; other tools still ask. / 文件编辑自动通过，其他仍需确认。

@@ -37,8 +37,8 @@ Each user gets an independent session with full conversation context. Manage ses
 | Command | Description |
 |---------|-------------|
 | `/new [name]` | Start a new session |
-| `/list` | List all agent sessions for this project |
-| `/switch <id>` | Switch to a different session |
+| `/list`, `/list -claude`, `/list -codex [page]` | List the current or selected agent's sessions without switching. |
+| `/switch <number or ID prefix>` | Resume a session from the last list in this chat, or specify the agent with `/switch -codex 2`. |
 | `/current` | Show current session info |
 | `/history [n]` | Show last n messages (default 10; each entry follows `[display].history_max_len`, default 1000) |
 | `/usage` | Show account/model quota usage (if supported) |
@@ -53,6 +53,10 @@ Each user gets an independent session with full conversation context. Manage ses
 | `/help` | Show available commands |
 
 During a session, the agent may request tool permissions. Reply **allow** / **deny** / **allow all**.
+
+To add Codex to a Claude Code project, set `session_agents.codex = { mode = "suggest" }` under `[projects.agent.options]` and restart. For the reverse setup, use `session_agents.claudecode = { mode = "default" }`. Each CLI uses its own credentials and transcripts. Both use the project's `work_dir` and optional `list_extra_dirs`. Only enable this for users who may access both agents' local sessions. This option requires a single workspace without `run_as_user`.
+
+For example, send `/list -codex` followed by `/switch 2`. Codex will handle the next message in the second conversation. Use `/list -claude` to pick a Claude conversation again. Pages contain 20 entries; `/list -claude 2` starts at 21. Check the active agent and work directory with `/status`.
 
 Use `/ps` (or `/btw`) to add instructions while a task is running. An idle session rejects the command. The delivery confirmation means the bridge sent the request, not that the agent has finished processing it.
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/chenhg5/cc-connect/agent/internal/sessiondirs"
 	"github.com/chenhg5/cc-connect/agent/internal/skillroots"
 	"github.com/chenhg5/cc-connect/core"
 )
@@ -37,6 +38,8 @@ func init() {
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
 	workDir               string
+	listBaseDir           string
+	listExtraDirs         []string
 	model                 string
 	reasoningEffort       string
 	mode                  string // "suggest" | "auto-edit" | "full-auto" | "yolo"
@@ -121,6 +124,8 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:                 workDir,
+		listBaseDir:             workDir,
+		listExtraDirs:           sessiondirs.Extra(opts["list_extra_dirs"]),
 		model:                   model,
 		reasoningEffort:         normalizeReasoningEffort(reasoningEffort),
 		mode:                    mode,
@@ -611,13 +616,16 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	return newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 }
 
-func (a *Agent) ListSessions(_ context.Context) ([]core.AgentSessionInfo, error) {
+func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, error) {
 	a.mu.RLock()
 	codexHome := a.codexHome
-	workDir := a.workDir
+	dirs := sessionDirs{current: a.workDir, extra: a.listExtraDirs}
+	if len(dirs.extra) > 0 {
+		dirs.base = a.listBaseDir
+	}
 	ignorePrefixes := append([]string(nil), a.ignoreSessionPrefixes...)
 	a.mu.RUnlock()
-	return listCodexSessions(workDir, codexHome, ignorePrefixes)
+	return listCodexSessions(ctx, dirs, codexHome, ignorePrefixes)
 }
 
 func (a *Agent) GetSessionHistory(_ context.Context, sessionID string, limit int) ([]core.HistoryEntry, error) {

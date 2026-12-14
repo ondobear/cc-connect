@@ -447,6 +447,10 @@ func main() {
 		engine.SetBaseWorkDir(workDir)
 		engine.SetProjectStateStore(projectState)
 		engine.SetDataDir(cfg.DataDir)
+		if err := configureSessionAgents(engine, cfg.DataDir, proj); err != nil {
+			slog.Error("configure session agents", "project", proj.Name, "error", err)
+			os.Exit(1)
+		}
 
 		// Wire multi-workspace mode
 		if proj.Mode == "multi-workspace" {
@@ -2065,6 +2069,51 @@ func buildAgentOptions(dataDir string, proj config.ProjectConfig) map[string]any
 	opts["cc_data_dir"] = dataDir
 	opts["cc_project"] = proj.Name
 	return opts
+}
+
+// Extra local backends are opt-in. The primary agent's model, provider, CLI
+// arguments and permission mode must never be copied into a different CLI.
+func configureSessionAgents(engine *core.Engine, dataDir string, proj config.ProjectConfig) error {
+	raw, exists := proj.Agent.Options["session_agents"]
+	if !exists {
+		return nil
+	}
+	agents, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("session_agents must be a table of agent options")
+	}
+	if proj.Mode == "multi-workspace" || proj.RunAsUser != "" {
+		return fmt.Errorf("session_agents requires a single workspace without run_as_user")
+	}
+	workDir, _ := proj.Agent.Options["work_dir"].(string)
+	for name, value := range agents {
+		if name != "claudecode" && name != "codex" {
+			return fmt.Errorf("unsupported local session agent %q", name)
+		}
+		if name == proj.Agent.Type {
+			continue
+		}
+		settings, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("session_agents.%s must be a table", name)
+		}
+		create := func() (core.Agent, error) {
+			opts := make(map[string]any, len(settings)+4)
+			for k, v := range settings {
+				opts[k] = v
+			}
+			opts["work_dir"] = workDir
+			opts["list_extra_dirs"] = proj.Agent.Options["list_extra_dirs"]
+			opts["cc_data_dir"] = dataDir
+			opts["cc_project"] = proj.Name
+			return core.CreateAgent(name, opts)
+		}
+		store := sessionStorePath(dataDir, proj.Name+"."+name, workDir)
+		if err := engine.AddSessionAgent(create, store); err != nil {
+			return fmt.Errorf("session_agents.%s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func wireAgentProviders(agent core.Agent, agentCfg config.AgentConfig) providerWiringResult {

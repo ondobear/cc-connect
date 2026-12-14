@@ -38,8 +38,8 @@ cc-connect 完整功能使用指南。
 | 命令 | 说明 |
 |------|------|
 | `/new [名称]` | 创建新会话 |
-| `/list` | 列出当前项目的会话 |
-| `/switch <id>` | 切换到指定会话 |
+| `/list`、`/list -claude`、`/list -codex [页码]` | 查看当前助手或指定助手的会话；只看列表不会切换助手 |
+| `/switch <序号或 ID 前缀>` | 在本聊天上次查看的列表中选择会话。也可用 `/switch -codex 2`、`/switch -claude 1` 指定助手 |
 | `/current` | 查看当前会话 |
 | `/history [n]` | 查看最近 n 条消息；单条长度受 `[display].history_max_len` 控制，默认 1000 |
 | `/usage` | 查看账号/模型限额使用情况 |
@@ -55,6 +55,10 @@ cc-connect 完整功能使用指南。
 | `/help` | 显示可用命令 |
 
 会话中 Agent 请求工具权限时，回复 **允许** / **拒绝** / **允许所有**。
+
+在以 Claude Code 为主的单工作区项目中，可在 `[projects.agent.options]` 下加入 `session_agents.codex = { mode = "suggest" }`，重启后即可在原聊天中使用两个助手。反向配置可用 `session_agents.claudecode = { mode = "default" }`。两个助手共用 `work_dir` 和 `list_extra_dirs` 指定的目录范围，分别读取本机的登录配置和会话文件。仅在允许用户访问这两种本地会话的项目启用；不支持 `run_as_user` 和多工作区项目。
+
+例如，发送 `/list -codex` 后再发 `/switch 2`，后续消息就会由 Codex 接着第 2 个会话处理。切回时发送 `/list -claude` 再选序号。每页 20 条，`/list -claude 2` 从第 21 条开始。查看列表不会改变当前助手，`/status` 可以确认当前助手和工作目录。
 
 任务运行时，可用 `/ps`（或 `/btw`）补充指令；会话空闲时会拒绝该命令。送达确认表示桥接已发送请求，不表示 Agent 已完成处理。
 

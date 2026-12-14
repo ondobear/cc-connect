@@ -9,9 +9,42 @@ import (
 )
 
 type projectStateData struct {
-	WorkDirOverride         string            `json:"work_dir_override,omitempty"`
-	WorkspaceDirOverrides   map[string]string `json:"workspace_dir_overrides,omitempty"`
-	WorkspaceModelOverrides map[string]string `json:"workspace_model_overrides,omitempty"`
+	WorkDirOverride         string                    `json:"work_dir_override,omitempty"`
+	ChatAgents              map[string]chatAgentState `json:"chat_agents,omitempty"`
+	WorkspaceDirOverrides   map[string]string         `json:"workspace_dir_overrides,omitempty"`
+	WorkspaceModelOverrides map[string]string         `json:"workspace_model_overrides,omitempty"`
+}
+
+type chatAgentState struct {
+	Name    string `json:"name"`
+	WorkDir string `json:"work_dir,omitempty"`
+}
+
+func (ps *ProjectStateStore) chatAgents() map[string]chatAgentState {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	out := make(map[string]chatAgentState, len(ps.state.ChatAgents))
+	for key, entry := range ps.state.ChatAgents {
+		out[key] = entry
+	}
+	return out
+}
+
+func (ps *ProjectStateStore) setChatAgent(key string, entry chatAgentState) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.state.ChatAgents[key] == entry {
+		return
+	}
+	if entry.Name == "" {
+		delete(ps.state.ChatAgents, key)
+	} else {
+		if ps.state.ChatAgents == nil {
+			ps.state.ChatAgents = make(map[string]chatAgentState)
+		}
+		ps.state.ChatAgents[key] = entry
+	}
+	ps.saveLocked()
 }
 
 // ProjectStateStore persists lightweight runtime state for one project.

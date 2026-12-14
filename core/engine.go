@@ -363,6 +363,7 @@ type RateLimitCfg struct {
 type Engine struct {
 	name                  string
 	agent                 Agent
+	sessionAgents         sessionAgentSet
 	platforms             []Platform
 	sessions              *SessionManager
 	ctx                   context.Context
@@ -2609,6 +2610,7 @@ func (e *Engine) Stop() error {
 	}
 	e.userRolesMu.Unlock()
 
+	errs = append(errs, e.sessionAgents.stop()...)
 	if err := e.agent.Stop(); err != nil {
 		errs = append(errs, fmt.Errorf("stop agent %s: %w", e.agent.Name(), err))
 	}
@@ -3306,9 +3308,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		}
 	}
 
-	// Select session manager and agent based on workspace mode
-	sessions := e.sessions
-	agent := e.agent
+	// Workspace-specific agents take precedence over a chat's /switch selection.
+	agent, sessions := e.chatContext(msg.SessionKey)
 	interactiveKey := msg.SessionKey
 	if resolvedWorkspace != "" && wsSessions != nil {
 		sessions = wsSessions
@@ -4483,7 +4484,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			if switcher.SetLiveMode(msg.ModeOverride) {
 				defer func() {
 					defaultMode := "default"
-					if ma, ok := e.agent.(interface{ GetMode() string }); ok {
+					if ma, ok := agent.(interface{ GetMode() string }); ok {
 						if m := ma.GetMode(); m != "" {
 							defaultMode = m
 						}
@@ -6040,7 +6041,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		}
 	}
 	sp := newStreamPreview(e.streamPreview, state.platform, state.replyCtx, e.ctx, workspaceRenderer)
-	cp := newCompactProgressWriter(e.ctx, state.platform, state.replyCtx, e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
+	cp := newCompactProgressWriter(e.ctx, state.platform, state.replyCtx, replyAgent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	state.mu.Unlock()
 
 	// Send instant confirmation reply if enabled and no streaming card is active.
@@ -6263,7 +6264,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					})
 				}
 				if cardMessageID == nil {
-					card := buildResolvedRichCard(CardStatusThinking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+					card := buildResolvedRichCard(CardStatusThinking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if starter, ok := p.(PreviewStarter); ok {
 						handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
 						if err != nil {
@@ -6273,7 +6274,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						}
 					}
 				} else if updater, ok := p.(MessageUpdater); ok {
-					card := buildResolvedRichCard(CardStatusThinking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+					card := buildResolvedRichCard(CardStatusThinking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 						slog.Debug("rich card: failed to update thinking card", "platform", p.Name(), "error", err)
 					}
@@ -6348,7 +6349,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				}
 				toolSteps = appendToolStep(toolSteps, event.ToolName, truncateIf(formatToolInput(event.ToolName, event.ToolInput), e.display.ToolMaxLen))
 				if cardMessageID == nil {
-					card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+					card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if starter, ok := p.(PreviewStarter); ok {
 						handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
 						if err != nil {
@@ -6358,7 +6359,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						}
 					}
 				} else if updater, ok := p.(MessageUpdater); ok {
-					card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+					card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 						slog.Debug("rich card: failed to update tool card", "platform", p.Name(), "error", err)
 					}
@@ -6493,7 +6494,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					if hasRichCard {
 						toolSteps = mergeRichToolResult(toolSteps, event, result, e.display.ToolMaxLen)
 						if cardMessageID == nil {
-							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 							if starter, ok := p.(PreviewStarter); ok {
 								handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
 								if err != nil {
@@ -6503,7 +6504,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 								}
 							}
 						} else if updater, ok := p.(MessageUpdater); ok {
-							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 							if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 								slog.Debug("rich card: failed to update tool-result card", "platform", p.Name(), "error", err)
 							}
@@ -6562,7 +6563,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					if len(textParts) == 0 {
 						if hasRichCard {
 							if cardMessageID == nil && !silentHold {
-								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 								if starter, ok := p.(PreviewStarter); ok {
 									handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
 									if err != nil {
@@ -6586,7 +6587,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 							// here using the accumulated partialText so the card emerges
 							// with the post-prefix content already in body.
 							if cardMessageID == nil {
-								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 								if starter, ok := p.(PreviewStarter); ok {
 									handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
 									if err != nil {
@@ -6621,7 +6622,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 									}
 								}
 								if !streamed {
-									card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, e.agent, state.agentSession, state.workspaceDir))
+									card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 									if updater, ok := p.(MessageUpdater); ok {
 										if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err == nil {
 											lastRichCardUpdate = time.Now()
@@ -6647,7 +6648,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			if event.SessionID != "" {
 				wasEmpty := session.GetAgentSessionID() == ""
 				if session.GetAgentSessionID() != event.SessionID {
-					session.SetAgentSessionID(event.SessionID, e.agent.Name())
+					session.SetAgentSessionID(event.SessionID, replyAgent.Name())
 					if wasEmpty {
 						pendingName := session.GetName()
 						if pendingName != "" && pendingName != "session" && pendingName != "default" {
@@ -6707,7 +6708,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// open a new card while retaining partialText for turn history.
 			if hasRichCard {
 				if cardMessageID != nil {
-					card := buildResolvedRichCard(CardStatusDone, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, e.agent, state.agentSession, state.workspaceDir))
+					card := buildResolvedRichCard(CardStatusDone, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if updater, ok := p.(MessageUpdater); ok {
 						if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 							slog.Debug("rich card: failed to freeze before permission", "platform", p.Name(), "error", err)
@@ -6802,7 +6803,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				if currentID := state.agentSession.CurrentSessionID(); currentID != "" {
 					wasEmpty := session.GetAgentSessionID() == ""
 					if session.GetAgentSessionID() != currentID {
-						session.SetAgentSessionID(currentID, e.agent.Name())
+						session.SetAgentSessionID(currentID, replyAgent.Name())
 						if wasEmpty {
 							pendingName := session.GetName()
 							if pendingName != "" && pendingName != "session" && pendingName != "default" {
@@ -7130,14 +7131,14 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						silentBody = strings.TrimRight(stripped, " \t\r\n")
 					}
 					if silentBody != "" || len(toolSteps) > 0 {
-						card := buildResolvedRichCard(CardStatusDone, "", toolSteps, silentBody, false, e.composeRichStatusFooter(false, turnStart, e.agent, state.agentSession, state.workspaceDir))
+						card := buildResolvedRichCard(CardStatusDone, "", toolSteps, silentBody, false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 						if updater, ok := p.(MessageUpdater); ok {
 							if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 								slog.Debug("rich card: failed to finalize card on silent reply", "platform", p.Name(), "error", err)
 							}
 						}
 					} else if updater, ok := p.(MessageUpdater); ok {
-						card := buildResolvedRichCard(CardStatusDone, "", nil, "", false, e.composeRichStatusFooter(false, turnStart, e.agent, state.agentSession, state.workspaceDir))
+						card := buildResolvedRichCard(CardStatusDone, "", nil, "", false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 						if err := updater.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
 							slog.Debug("rich card: failed to finalize empty card on silent reply", "platform", p.Name(), "error", err)
 						}
@@ -7163,7 +7164,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				if splitter, ok := p.(MarkdownTableSplitter); ok {
 					parts = splitter.SplitMarkdownByTables(cardResponse)
 				}
-				richStatusFooter := e.composeRichStatusFooter(false, turnStart, e.agent, state.agentSession, state.workspaceDir)
+				richStatusFooter := e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir)
 				if legacyStatusFooter != "" {
 					richStatusFooter = formatElapsed(time.Since(turnStart), false, e.i18n.currentLang()) + "\n" + legacyStatusFooter
 				}
@@ -7255,7 +7256,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			// Auto-compress after finishing a turn, before sending any queued messages.
 			if triggerAutoCompress {
-				compressor, ok := e.agent.(ContextCompressor)
+				compressor, ok := replyAgent.(ContextCompressor)
 				if ok && compressor.CompressCommand() != "" {
 					if pendingSend != nil {
 						if err := <-pendingSend; err != nil {
@@ -7379,7 +7380,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					return e.renderOutgoingContentForWorkspace(queued.platform, content, workspaceDir)
 				}
 				sp = newStreamPreview(e.streamPreview, queued.platform, queued.replyCtx, e.ctx, queuedRenderer)
-				cp = newCompactProgressWriter(e.ctx, queued.platform, queued.replyCtx, e.agent.Name(), e.i18n.CurrentLang(), queuedRenderer)
+				cp = newCompactProgressWriter(e.ctx, queued.platform, queued.replyCtx, replyAgent.Name(), e.i18n.CurrentLang(), queuedRenderer)
 
 				// Reset streaming card state for the next turn
 				streamCard = nil
@@ -7453,7 +7454,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// conversation that already contains the user's original prompt.
 			if state.agentSession != nil {
 				if currentID := state.agentSession.CurrentSessionID(); currentID != "" && session.GetAgentSessionID() != currentID {
-					session.SetAgentSessionID(currentID, e.agent.Name())
+					session.SetAgentSessionID(currentID, replyAgent.Name())
 					sessions.Save()
 				}
 			}
@@ -7464,7 +7465,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.eventsNeedResync = state.agentSession == nil || !state.agentSession.Alive() || state.stopped
 			state.mu.Unlock()
 			if hasRichCard && cardMessageID != nil {
-				errCard := buildResolvedRichCard(CardStatusError, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, e.agent, state.agentSession, state.workspaceDir))
+				errCard := buildResolvedRichCard(CardStatusError, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 				if updater, ok := p.(MessageUpdater); ok {
 					if err := updater.UpdateMessage(e.ctx, cardMessageID, errCard); err != nil {
 						slog.Debug("rich card: failed to update error card", "platform", p.Name(), "error", err)
@@ -8391,6 +8392,7 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 		name = strings.Join(args, " ")
 	}
 	sessions.NewSession(msg.SessionKey, name)
+	e.sessionAgents.clearList(msg.SessionKey)
 	reply := e.i18n.T(MsgNewSessionCreated)
 	if name != "" {
 		reply = e.i18n.Tf(MsgNewSessionCreatedName, name)
@@ -8429,7 +8431,14 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 // Outside multi-workspace mode the agent's list is returned unchanged.
 func (e *Engine) applySessionFilter(sessions []AgentSessionInfo, sm *SessionManager, sessionKey string) []AgentSessionInfo {
 	if e.filterExternalSessions {
-		sessions = filterOwnedSessions(sessions, sm.KnownAgentSessionIDs())
+		known := sm.KnownAgentSessionIDs()
+		// Only legacy stores need the empty-store pass-through. A newly
+		// configured agent must not expose external transcripts by default
+		// when the project explicitly filters external sessions.
+		if sm != e.sessions && len(e.sessionAgents.sources) > 0 && len(known) == 0 {
+			return nil
+		}
+		sessions = filterOwnedSessions(sessions, known)
 	}
 	if !e.multiWorkspace || sm == nil || sessionKey == "" {
 		return sessions
@@ -8500,161 +8509,75 @@ func (e *Engine) listCommandSessions(agent Agent, sessions *SessionManager, sess
 // dirCardPageSize is the max directory history rows per card page (Feishu / other card UIs).
 const dirCardPageSize = 20
 
-func (e *Engine) cmdList(p Platform, msg *Message, args []string) {
-	agent, sessions, _, err := e.commandContext(p, msg)
-	if err != nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
+// applySessionWorkDir moves the agent to targetDir before a cross-directory
+// session is resumed. Only meaningful outside multi-workspace mode, where one
+// agent owns the whole project's work_dir; in multi-workspace mode each
+// workspace already has its own agent and directory.
+func (e *Engine) applySessionWorkDir(agent Agent, targetDir string) {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" || e.multiWorkspace {
+		return
+	}
+	switcher, ok := agent.(WorkDirSwitcher)
+	if !ok {
+		return
+	}
+	if current := switcher.GetWorkDir(); current != "" && sameFileDir(current, targetDir) {
+		return
+	}
+	if info, err := os.Stat(targetDir); err != nil || !info.IsDir() {
+		slog.Warn("cmdSwitch: session work_dir no longer exists; keeping current dir", "dir", targetDir)
 		return
 	}
 
-	if !supportsCards(p) {
-		agentSessions, err := e.listCommandSessions(agent, sessions, msg.SessionKey)
-		if err != nil {
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgListError), err))
-			return
-		}
-		if len(agentSessions) == 0 {
-			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgListEmpty))
-			return
-		}
-
-		total := len(agentSessions)
-		totalPages := (total + listPageSize - 1) / listPageSize
-
-		page := 1
-		if len(args) > 0 {
-			if n, err := strconv.Atoi(args[0]); err == nil && n > 0 {
-				page = n
-			}
-		}
-		if page > totalPages {
-			page = totalPages
-		}
-
-		start := (page - 1) * listPageSize
-		end := start + listPageSize
-		if end > total {
-			end = total
-		}
-
-		agentName := agent.Name()
-		activeSession := sessions.GetOrCreateActive(msg.SessionKey)
-		activeAgentID := activeSession.GetAgentSessionID()
-
-		var sb strings.Builder
-		if totalPages > 1 {
-			sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListTitlePaged), agentName, total, page, totalPages))
-		} else {
-			sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListTitle), agentName, total))
-		}
-		for i := start; i < end; i++ {
-			s := agentSessions[i]
-			marker := "◻"
-			if s.ID == activeAgentID && activeAgentID != "" || s.ID == localSessionPrefix+activeSession.ID {
-				marker = "▶"
-			}
-			displayName := sessions.GetSessionName(s.ID)
-			if displayName != "" {
-				displayName = "📌 " + displayName
-			} else {
-				displayName = strings.ReplaceAll(s.Summary, "\n", " ")
-				displayName = strings.Join(strings.Fields(displayName), " ")
-				if displayName == "" {
-					displayName = "(empty)"
-				}
-				if len([]rune(displayName)) > 40 {
-					displayName = string([]rune(displayName)[:40]) + "…"
-				}
-			}
-			sb.WriteString(fmt.Sprintf("%s **%d.** %s · **%d** msgs · %s\n",
-				marker, i+1, displayName, s.MessageCount, s.ModifiedAt.Format("01-02 15:04")))
-		}
-		if totalPages > 1 {
-			sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListPageHint), page, totalPages))
-		}
-		sb.WriteString(e.i18n.T(MsgListSwitchHint))
-		e.reply(p, msg.ReplyCtx, sb.String())
-		return
+	slog.Info("cmdSwitch: switching agent work_dir for session", "dir", targetDir)
+	switcher.SetWorkDir(targetDir)
+	if e.dirHistory != nil {
+		e.dirHistory.Add(e.name, targetDir)
 	}
-
-	page := 1
-	if len(args) > 0 {
-		if n, err := strconv.Atoi(args[0]); err == nil && n > 0 {
-			page = n
-		}
+	if e.projectState != nil {
+		e.projectState.SetWorkDirOverride(targetDir)
+		e.projectState.Save()
 	}
-	card, err := e.renderListCard(msg.SessionKey, page)
-	if err != nil {
-		e.reply(p, msg.ReplyCtx, err.Error())
-		return
-	}
-	e.replyWithCard(p, msg.ReplyCtx, card)
 }
 
-func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
-	if len(args) == 0 {
-		e.reply(p, msg.ReplyCtx, "Usage: /switch <number | id_prefix | name>")
-		return
+// sessionWorkDirTag returns a short "📁dir " prefix for list rows whose session
+// lives outside the agent's current work_dir, so the user can tell where a
+// session comes from. Empty when the session has no WorkDir or it matches the
+// current directory.
+func (e *Engine) sessionWorkDirTag(agent Agent, s AgentSessionInfo) string {
+	if s.WorkDir == "" {
+		return ""
 	}
-	query := strings.TrimSpace(strings.Join(args, " "))
+	current := ""
+	if switcher, ok := agent.(WorkDirSwitcher); ok {
+		current = switcher.GetWorkDir()
+	} else if wd, ok := agent.(interface{ GetWorkDir() string }); ok {
+		current = wd.GetWorkDir()
+	}
+	if current != "" && sameFileDir(current, s.WorkDir) {
+		return ""
+	}
+	name := filepath.Base(filepath.Clean(s.WorkDir))
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = s.WorkDir
+	}
+	if r := []rune(name); len(r) > 12 {
+		name = string(r[:12]) + "…"
+	}
+	return "📁" + name + " "
+}
 
-	slog.Info("cmdSwitch: listing agent sessions", "session_key", msg.SessionKey)
-	agent, sessions, interactiveKey, err := e.commandContext(p, msg)
-	if err != nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
-		return
+// sameFileDir compares two directory paths for equality, case-insensitively so
+// it also works for Windows drive paths.
+func sameFileDir(a, b string) bool {
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
 	}
-	agentSessions, err := e.listCommandSessions(agent, sessions, msg.SessionKey)
-	if err != nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
-		return
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
 	}
-	matched := e.matchSession(agentSessions, sessions, query)
-	if matched == nil {
-		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgSwitchNoMatch), query))
-		return
-	}
-
-	slog.Info("cmdSwitch: cleaning up old session", "session_key", msg.SessionKey)
-	e.cleanupInteractiveState(interactiveKey)
-	slog.Info("cmdSwitch: cleanup done", "session_key", msg.SessionKey)
-	if localID, local := strings.CutPrefix(matched.ID, localSessionPrefix); local {
-		if _, err := sessions.SwitchSession(msg.SessionKey, localID); err != nil {
-			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
-			return
-		}
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, localID, matched.MessageCount))
-		return
-	}
-
-	// NOTE: Do NOT call session.ClearHistory() on the returned Session.
-	// When switching back to a known agent_session_id, SwitchToAgentSession
-	// returns the *existing* Session object whose History reflects the
-	// original conversation; wiping it makes /history return empty after a
-	// /switch round-trip. When SwitchToAgentSession creates a fresh Session
-	// (no prior match), History is already nil, so preserving is a no-op.
-	switched := sessions.SwitchToAgentSession(msg.SessionKey, matched.ID, agent.Name(), matched.Summary)
-	if switched != nil && switched.HistoryLen() == 0 && matched.MessageCount > 0 {
-		if hp, ok := agent.(HistoryProvider); ok {
-			entries, err := hp.GetSessionHistory(e.ctx, matched.ID, 0)
-			if err != nil {
-				slog.Warn("switch: agent transcript read failed", "session_id", matched.ID, "error", err)
-			} else if switched.SeedHistoryIfEmpty(entries) {
-				sessions.Save()
-			}
-		}
-	}
-
-	shortID := matched.ID
-	if len(shortID) > 12 {
-		shortID = shortID[:12]
-	}
-	displayName := sessions.GetSessionName(matched.ID)
-	if displayName == "" {
-		displayName = matched.Summary
-	}
-	e.reply(p, msg.ReplyCtx,
-		e.i18n.Tf(MsgSwitchSuccess, displayName, shortID, matched.MessageCount))
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 // matchSession resolves a user query to an agent session. Priority:
@@ -9835,7 +9758,10 @@ func (e *Engine) dirApply(agent Agent, sessions *SessionManager, interactiveKey,
 			s.ClearHistory()
 			sessions.Save()
 
-			if e.projectState != nil {
+			e.sessionAgents.clearList(sessionKey)
+			if _, alternate := e.sessionAgents.sources[agent.Name()]; alternate {
+				e.selectChatAgent(sessionKey, sessionBackend{agent, sessions})
+			} else if e.projectState != nil {
 				if e.multiWorkspace {
 					e.projectState.ClearWorkspaceDirOverride(interactiveKey)
 				} else {
@@ -9908,7 +9834,10 @@ func (e *Engine) dirApply(agent Agent, sessions *SessionManager, interactiveKey,
 	if e.dirHistory != nil {
 		e.dirHistory.Add(e.name, newDir)
 	}
-	if e.projectState != nil {
+	e.sessionAgents.clearList(sessionKey)
+	if _, alternate := e.sessionAgents.sources[agent.Name()]; alternate {
+		e.selectChatAgent(sessionKey, sessionBackend{agent, sessions})
+	} else if e.projectState != nil {
 		if e.multiWorkspace {
 			e.projectState.SetWorkspaceDirOverride(interactiveKey, newDir)
 		} else {
@@ -10088,6 +10017,10 @@ func (e *Engine) cmdName(p Platform, msg *Message, args []string) {
 
 	if idx, err := strconv.Atoi(args[0]); err == nil && idx >= 1 {
 		// /name <number> <name...>
+		if last := e.sessionAgents.lastList(msg.SessionKey); last.agentName != "" && last.agentName != agent.Name() {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgRefreshActiveList))
+			return
+		}
 		if len(args) < 2 {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgNameUsage))
 			return
@@ -11604,7 +11537,7 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 			e.replyWithButtons(p, msg.ReplyCtx, sb.String(), buttons)
 			return
 		}
-		e.replyWithCard(p, msg.ReplyCtx, e.renderModeCard())
+		e.replyWithCard(p, msg.ReplyCtx, e.renderModeCard(agent))
 		return
 	}
 
@@ -12025,11 +11958,15 @@ func (e *Engine) runCompress(state *interactiveState, session *Session, sessions
 	state.mu.Lock()
 	state.platform = p
 	state.replyCtx = replyCtx
+	agent := state.agent
 	state.mu.Unlock()
 
 	drainEvents(state.agentSession.Events())
 
-	compressor, ok := e.agent.(ContextCompressor)
+	if agent == nil {
+		agent = e.agent
+	}
+	compressor, ok := agent.(ContextCompressor)
 	if !ok || compressor.CompressCommand() == "" {
 		if !auto {
 			e.reply(p, replyCtx, e.i18n.T(MsgCompressNotSupported))
@@ -13808,7 +13745,11 @@ func (e *Engine) handleCardNavForUser(action, sessionKey, userID string) *Card {
 		return e.handleModelCardAction(args, sessionKey)
 	}
 
-	if prefix == "act" {
+	if prefix == "act" && cmd == "/switch" {
+		if reply, ok := e.switchFromCard(sessionKey, args); !ok {
+			return e.simpleCard("/switch", "red", reply)
+		}
+	} else if prefix == "act" {
 		e.executeCardAction(cmd, args, sessionKey)
 	}
 
@@ -13821,19 +13762,22 @@ func (e *Engine) handleCardNavForUser(action, sessionKey, userID string) *Card {
 		agent, _ := e.sessionContextForKey(sessionKey)
 		return e.renderReasoningCard(agent)
 	case "/mode":
-		return e.renderModeCard()
+		agent, _ := e.sessionContextForKey(sessionKey)
+		return e.renderModeCard(agent)
 	case "/lang":
 		return e.renderLangCard()
 	case "/status":
 		return e.renderStatusCard(sessionKey, displayUserID)
 	case "/list":
-		page := 1
-		if args != "" {
-			if n, err := strconv.Atoi(args); err == nil && n > 0 {
-				page = n
-			}
+		request, ok := parseListRequest(strings.Fields(args))
+		if !ok {
+			return e.simpleCard("/list", "red", e.i18n.T(MsgListUsage))
 		}
-		return e.renderListCardSafe(sessionKey, page)
+		card, err := e.renderSessionListCard(sessionKey, request)
+		if err != nil {
+			return e.simpleCard("/list", "red", err.Error())
+		}
+		return card
 	case "/dir":
 		page := 1
 		if args != "" {
@@ -14028,7 +13972,8 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if args == "" {
 			return
 		}
-		switcher, ok := e.agent.(ModeSwitcher)
+		agent, sessions := e.sessionContextForKey(sessionKey)
+		switcher, ok := agent.(ModeSwitcher)
 		if !ok {
 			return
 		}
@@ -14040,10 +13985,10 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		}
 		e.cleanupInteractiveState(interactiveKey)
 		// Mode change requires a new session to take effect
-		s := e.sessions.GetOrCreateActive(sessionKey)
+		s := sessions.GetOrCreateActive(sessionKey)
 		s.SetAgentSessionID("", "")
 		s.ClearHistory()
-		e.sessions.Save()
+		sessions.Save()
 
 	case "/lang":
 		if args == "" {
@@ -14141,31 +14086,13 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		_, sessions := e.sessionContextForKey(sessionKey)
 		e.cleanupInteractiveState(interactiveKey)
 		sessions.NewSession(sessionKey, "")
+		e.sessionAgents.clearList(sessionKey)
 
 	case "/delete-mode":
 		e.executeDeleteModeAction(sessionKey, args)
 
 	case "/switch":
-		if args == "" {
-			return
-		}
-		agent, sessions := e.sessionContextForKey(sessionKey)
-		agentSessions, err := agent.ListSessions(e.ctx)
-		if err != nil || len(agentSessions) == 0 {
-			return
-		}
-		agentSessions = e.applySessionFilter(agentSessions, sessions, sessionKey)
-		matched := e.matchSession(agentSessions, sessions, args)
-		if matched == nil {
-			return
-		}
-		e.cleanupInteractiveState(interactiveKey)
-		// Same constraint as cmdSwitch: switching to a known agent session
-		// returns the existing Session, whose History still reflects the
-		// original conversation. Clearing it makes /status and /history report
-		// zero messages right after a successful card switch. A fresh Session
-		// already has nil History, so leaving it alone is a no-op there.
-		sessions.SwitchToAgentSession(sessionKey, matched.ID, agent.Name(), matched.Summary)
+		e.switchFromCard(sessionKey, args)
 
 	case "/dir":
 		fields := strings.Fields(args)
@@ -14864,8 +14791,8 @@ func (e *Engine) renderReasoningCard(agent Agent) *Card {
 	return cb.Build()
 }
 
-func (e *Engine) renderModeCard() *Card {
-	switcher, ok := e.agent.(ModeSwitcher)
+func (e *Engine) renderModeCard(agent Agent) *Card {
+	switcher, ok := agent.(ModeSwitcher)
 	if !ok {
 		return e.simpleCard(e.i18n.T(MsgCardTitleMode), "violet", e.i18n.T(MsgModeNotSupported))
 	}
@@ -14907,88 +14834,6 @@ func (e *Engine) renderModeCard() *Card {
 		Buttons(e.cardBackButton())
 	cb.Note(e.modeUsageText(modes))
 	return cb.Build()
-}
-
-func (e *Engine) renderListCard(sessionKey string, page int) (*Card, error) {
-	agent, sessions := e.sessionContextForKey(sessionKey)
-	agentSessions, err := e.listCommandSessions(agent, sessions, sessionKey)
-	if err != nil {
-		return nil, fmt.Errorf(e.i18n.T(MsgListError), err)
-	}
-	if len(agentSessions) == 0 {
-		return e.simpleCard(e.i18n.Tf(MsgCardTitleSessions, agent.Name(), 0), "turquoise", e.i18n.T(MsgListEmpty)), nil
-	}
-
-	total := len(agentSessions)
-	totalPages := (total + listPageSize - 1) / listPageSize
-	if page > totalPages {
-		page = totalPages
-	}
-
-	start := (page - 1) * listPageSize
-	end := start + listPageSize
-	if end > total {
-		end = total
-	}
-
-	agentName := agent.Name()
-	activeSession := sessions.GetOrCreateActive(sessionKey)
-	activeAgentID := activeSession.GetAgentSessionID()
-
-	var titleStr string
-	if totalPages > 1 {
-		titleStr = e.i18n.Tf(MsgCardTitleSessionsPaged, agentName, total, page, totalPages)
-	} else {
-		titleStr = e.i18n.Tf(MsgCardTitleSessions, agentName, total)
-	}
-
-	cb := NewCard().Title(titleStr, "turquoise")
-	for i := start; i < end; i++ {
-		s := agentSessions[i]
-		marker := "◻"
-		if s.ID == activeAgentID && activeAgentID != "" || s.ID == localSessionPrefix+activeSession.ID {
-			marker = "▶"
-		}
-		displayName := sessions.GetSessionName(s.ID)
-		if displayName != "" {
-			displayName = "📌 " + displayName
-		} else {
-			displayName = strings.ReplaceAll(s.Summary, "\n", " ")
-			displayName = strings.Join(strings.Fields(displayName), " ")
-			if displayName == "" {
-				displayName = e.i18n.T(MsgListEmptySummary)
-			}
-			if len([]rune(displayName)) > 40 {
-				displayName = string([]rune(displayName)[:40]) + "…"
-			}
-		}
-		btnType := "default"
-		if s.ID == activeAgentID && activeAgentID != "" || s.ID == localSessionPrefix+activeSession.ID {
-			btnType = "primary"
-		}
-		cb.ListItemBtn(
-			e.i18n.Tf(MsgListItem, marker, i+1, displayName, s.MessageCount, s.ModifiedAt.Format("01-02 15:04")),
-			fmt.Sprintf("#%d", i+1),
-			btnType,
-			fmt.Sprintf("act:/switch %d", i+1),
-		)
-	}
-
-	var navBtns []CardButton
-	if page > 1 {
-		navBtns = append(navBtns, e.cardPrevButton(fmt.Sprintf("nav:/list %d", page-1)))
-	}
-	navBtns = append(navBtns, e.cardBackButton())
-	if page < totalPages {
-		navBtns = append(navBtns, e.cardNextButton(fmt.Sprintf("nav:/list %d", page+1)))
-	}
-	cb.Buttons(navBtns...)
-
-	if totalPages > 1 {
-		cb.Note(fmt.Sprintf(e.i18n.T(MsgListPageHint), page, totalPages))
-	}
-
-	return cb.Build(), nil
 }
 
 // dirCardTruncPath shortens absolute paths for card list rows.
@@ -17248,6 +17093,10 @@ func (e *Engine) cmdDelete(p Platform, msg *Message, args []string) {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
 	}
+	if last := e.sessionAgents.lastList(msg.SessionKey); len(args) > 0 && last.agentName != "" && last.agentName != agent.Name() {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgRefreshActiveList))
+		return
+	}
 	deleter, ok := agent.(SessionDeleter)
 	if !ok {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgDeleteNotSupported))
@@ -18218,7 +18067,8 @@ func (e *Engine) commandContext(p Platform, msg *Message) (Agent, *SessionManage
 // processInteractiveMessageWith (idle reaper bookkeeping, reply footer, etc).
 func (e *Engine) commandContextWithWorkspace(p Platform, msg *Message) (Agent, *SessionManager, string, string, error) {
 	if !e.multiWorkspace {
-		return e.agent, e.sessions, msg.SessionKey, "", nil
+		agent, sessions := e.chatContext(msg.SessionKey)
+		return agent, sessions, msg.SessionKey, "", nil
 	}
 	channelID := effectiveChannelID(msg)
 	channelKey := e.effectiveWorkspaceChannelKey(msg)
@@ -18248,7 +18098,7 @@ func (e *Engine) sessionContextForKey(sessionKey string) (Agent, *SessionManager
 		}
 	}
 	if !e.multiWorkspace || e.workspaceBindings == nil {
-		return e.agent, e.sessions
+		return e.chatContext(sessionKey)
 	}
 	if channelKey := e.extractWorkspaceChannelKey(sessionKey); channelKey != "" {
 		if b, _, usable := e.lookupEffectiveWorkspaceBinding(channelKey); usable {

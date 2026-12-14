@@ -544,4 +544,8 @@ type AgentSessionInfo struct {
 	MessageCount int
 	ModifiedAt   time.Time
 	GitBranch    string
+	// WorkDir is the directory the session belongs to when the agent lists
+	// sessions from more than one work dir (claudecode with list_extra_dirs).
+	// Empty means "the agent's current work_dir".
+	WorkDir string
 }

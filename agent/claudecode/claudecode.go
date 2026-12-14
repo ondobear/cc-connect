@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,11 +13,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/chenhg5/cc-connect/agent/internal/sessiondirs"
 	"github.com/chenhg5/cc-connect/agent/internal/skillroots"
 	"github.com/chenhg5/cc-connect/core"
 	"golang.org/x/text/unicode/norm"
@@ -82,6 +85,14 @@ type Agent struct {
 	// spawnOpts controls OS-user isolation via run_as_user. Zero value
 	// means legacy spawn as the supervisor user. See core/runas.go.
 	spawnOpts core.SpawnOptions
+
+	// listExtraDirs are additional work dirs whose Claude Code sessions are
+	// included in ListSessions (/list, /switch). Set from
+	// [projects.agent.options].list_extra_dirs. Sessions from these dirs
+	// report their own cwd in AgentSessionInfo.WorkDir so the engine can
+	// switch the agent's work_dir when the user selects one.
+	listExtraDirs []string
+	listBaseDir   string // original project root, even after /dir or /switch
 
 	mu sync.RWMutex
 }
@@ -328,6 +339,8 @@ func New(opts map[string]any) (core.Agent, error) {
 		routerAPIKey:        routerAPIKey,
 		spawnOpts:           spawnOpts,
 		ccDataDir:           ccDataDir,
+		listExtraDirs:       sessiondirs.Extra(opts["list_extra_dirs"]),
+		listBaseDir:         workDir,
 
 		appendSystemPrompt: appendSystemPrompt,
 		lang:               lang,
@@ -535,8 +548,10 @@ func (a *Agent) ValidateSessionID(_ context.Context, sessionID string) bool {
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	extraDirs := append([]string(nil), a.listExtraDirs...)
 	a.mu.RUnlock()
-	return validateSessionIDInProject(homeDir, workDir, sessionID)
+	_, err := findSessionFileIn(homeDir, workDir, extraDirs, sessionID)
+	return err == nil
 }
 
 // validateSessionIDInProject checks whether sessionID has a .jsonl file
@@ -616,13 +631,61 @@ func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, erro
 
 	a.mu.RLock()
 	workDir := a.workDir
+	extraDirs := append([]string(nil), a.listExtraDirs...)
 	a.mu.RUnlock()
 	absWorkDir, err := filepath.Abs(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("claudecode: resolve work_dir: %w", err)
 	}
 
-	projectDir := findProjectDir(configHome, absWorkDir)
+	sessions, err := listSessionsInProjectDir(configHome, absWorkDir, false)
+	if err != nil {
+		return nil, err
+	}
+	var extraSessions []core.AgentSessionInfo
+	if len(extraDirs) > 0 {
+		extraSessions, err = listSessionsInExtraDirs(configHome, extraDirs)
+		if err != nil && !os.IsNotExist(err) {
+			slog.Warn("claudecode: extra-dir session scan failed", "error", err)
+		}
+		// The configured root itself is in scope, not every project below
+		// it (often the user's entire home directory).
+		if base, err := filepath.Abs(a.listBaseDir); a.listBaseDir != "" && err == nil &&
+			!sessiondirs.Equal(base, absWorkDir) && !sessiondirs.UnderAny(base, extraDirs) {
+			rows, err := listSessionsInProjectDir(configHome, base, true)
+			if err != nil {
+				slog.Warn("claudecode: base directory session scan failed", "error", err)
+			}
+			extraSessions = append(extraSessions, rows...)
+		}
+	}
+
+	seen := make(map[string]struct{}, len(sessions))
+	for _, s := range sessions {
+		seen[s.ID] = struct{}{}
+	}
+	for _, s := range extraSessions {
+		if _, dup := seen[s.ID]; dup {
+			continue
+		}
+		seen[s.ID] = struct{}{}
+		sessions = append(sessions, s)
+	}
+
+	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].ModifiedAt.Equal(sessions[j].ModifiedAt) {
+			return sessions[i].ID < sessions[j].ID
+		}
+		return sessions[i].ModifiedAt.After(sessions[j].ModifiedAt)
+	})
+
+	return sessions, nil
+}
+
+// listSessionsInProjectDir lists the Claude Code transcripts that live in the
+// project directory derived from workDir.
+func listSessionsInProjectDir(configHome, workDir string, extra bool) ([]core.AgentSessionInfo, error) {
+	projectDir := findProjectDir(configHome, workDir)
 	if projectDir == "" {
 		return nil, nil
 	}
@@ -648,21 +711,281 @@ func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, erro
 			continue
 		}
 
-		summary, msgCount := scanSessionMeta(filepath.Join(projectDir, name))
+		var summary, dir string
+		var msgCount int
+		if extra {
+			summary, msgCount, _ = scanSessionMetaLite(filepath.Join(projectDir, name))
+			dir = workDir
+		} else {
+			summary, msgCount = scanSessionMeta(filepath.Join(projectDir, name))
+		}
 
 		sessions = append(sessions, core.AgentSessionInfo{
 			ID:           sessionID,
+			WorkDir:      dir,
 			Summary:      summary,
 			MessageCount: msgCount,
 			ModifiedAt:   info.ModTime(),
 		})
 	}
 
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].ModifiedAt.After(sessions[j].ModifiedAt)
-	})
+	return sessions, nil
+}
+
+// Bounds for the extra-dir scan. Transcripts outside the agent's work_dir can
+// total gigabytes, and /list runs inside an IM round-trip, so we cap how many
+// files we look at and read only their head and tail.
+const (
+	extraDirSessionLimit = 150
+	extraDirHeadBytes    = 512 * 1024
+	extraDirTailBytes    = 128 * 1024
+)
+
+var sessionMessageCountRe = regexp.MustCompile(`"messageCount"\s*:\s*([0-9]+)`)
+
+// listSessionsInExtraDirs returns transcripts belonging to any of extraDirs.
+//
+// A transcript belongs to a dir when either the encoded project directory name
+// matches the dir (or a subpath of it), or the cwd recorded in the transcript
+// is inside the dir. Both signals are needed: the encoded key is lossy
+// (non-ASCII characters all become "-"), and a transcript's recorded cwd can
+// drift after the project is renamed or the session cd's into a subdirectory.
+//
+// Each returned session carries WorkDir: the session's last cwd when that
+// directory still exists, otherwise the extra dir it matched. That is the
+// directory the engine switches to when the user selects the session, so
+// tools run inside the right project.
+func listSessionsInExtraDirs(configHome string, extraDirs []string) ([]core.AgentSessionInfo, error) {
+	projectsBase := filepath.Join(configHome, "projects")
+	entries, err := os.ReadDir(projectsBase)
+	if err != nil {
+		return nil, err
+	}
+
+	keys := make([]string, len(extraDirs))
+	for i, d := range extraDirs {
+		keys[i] = strings.ToLower(encodeClaudeProjectKey(d))
+	}
+
+	type candidate struct {
+		path      string
+		extraRoot string
+		mod       time.Time
+	}
+	var cands []candidate
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := strings.ToLower(entry.Name())
+		root := ""
+		for i, key := range keys {
+			if key == "" {
+				continue
+			}
+			if name == key || strings.HasPrefix(name, key+"-") {
+				root = extraDirs[i]
+				break
+			}
+		}
+		if root == "" {
+			continue
+		}
+
+		dirPath := filepath.Join(projectsBase, entry.Name())
+		files, err := os.ReadDir(dirPath)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+				continue
+			}
+			info, err := f.Info()
+			if err != nil {
+				continue
+			}
+			cands = append(cands, candidate{
+				path:      filepath.Join(dirPath, f.Name()),
+				extraRoot: root,
+				mod:       info.ModTime(),
+			})
+		}
+	}
+	if len(cands) == 0 {
+		return nil, nil
+	}
+
+	sort.Slice(cands, func(i, j int) bool { return cands[i].mod.After(cands[j].mod) })
+	if len(cands) > extraDirSessionLimit {
+		cands = cands[:extraDirSessionLimit]
+	}
+
+	var sessions []core.AgentSessionInfo
+	for _, c := range cands {
+		summary, msgCount, cwd := scanSessionMetaLite(c.path)
+		workDir := c.extraRoot
+		if cwd != "" {
+			if abs, err := filepath.Abs(cwd); err == nil {
+				cwd = abs
+			}
+			if info, err := os.Stat(cwd); err == nil && info.IsDir() && pathUnderAny(cwd, extraDirs) {
+				workDir = cwd
+			}
+		}
+
+		sessions = append(sessions, core.AgentSessionInfo{
+			ID:           strings.TrimSuffix(filepath.Base(c.path), ".jsonl"),
+			Summary:      summary,
+			MessageCount: msgCount,
+			ModifiedAt:   c.mod,
+			WorkDir:      workDir,
+		})
+	}
 
 	return sessions, nil
+}
+
+// scanSessionMetaLite extracts summary, message count and cwd without reading
+// the whole transcript. It reads the head for the title/first user message and
+// the tail for the latest cumulative messageCount.
+func scanSessionMetaLite(path string) (summary string, count int, cwd string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, ""
+	}
+	defer f.Close()
+
+	var firstUserMessage, aiTitle, customTitle string
+
+	scanner := bufio.NewScanner(io.LimitReader(f, extraDirHeadBytes))
+	scanner.Buffer(make([]byte, 256*1024), maxSessionJSONLLineSize)
+	for scanner.Scan() {
+		var entry struct {
+			Type        string `json:"type"`
+			AITitle     string `json:"aiTitle"`
+			CustomTitle string `json:"customTitle"`
+			Cwd         string `json:"cwd"`
+			Message     struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+			continue
+		}
+		if entry.Cwd != "" {
+			cwd = entry.Cwd
+		}
+		switch entry.Type {
+		case "ai-title":
+			if entry.AITitle != "" {
+				aiTitle = entry.AITitle
+			}
+		case "custom-title":
+			if entry.CustomTitle != "" {
+				customTitle = entry.CustomTitle
+			}
+		case "user", "assistant":
+			count++
+			if entry.Type == "user" && firstUserMessage == "" {
+				if s := extractStringContent(entry.Message.Content); s != "" {
+					firstUserMessage = s
+				}
+			}
+		}
+	}
+
+	// The head-only count misses everything past 512KB. Claude Code writes a
+	// cumulative messageCount on turn_duration entries, so take the last one
+	// from the tail when present.
+	if info, err := f.Stat(); err == nil && info.Size() > extraDirHeadBytes {
+		off := info.Size() - extraDirTailBytes
+		if off < 0 {
+			off = 0
+		}
+		tail := make([]byte, info.Size()-off)
+		if _, err := f.ReadAt(tail, off); err == nil || err == io.EOF {
+			if matches := sessionMessageCountRe.FindAllSubmatch(tail, -1); len(matches) > 0 {
+				if n, err := strconv.Atoi(string(matches[len(matches)-1][1])); err == nil && n > count {
+					count = n
+				}
+			}
+			// A renamed session's latest title usually sits near the end.
+			if matches := sessionAITitleRe.FindAllSubmatch(tail, -1); len(matches) > 0 {
+				var title string
+				if err := json.Unmarshal([]byte(`"`+string(matches[len(matches)-1][1])+`"`), &title); err == nil && title != "" {
+					aiTitle = title
+				}
+			}
+		}
+	}
+
+	summary = customTitle
+	if summary == "" {
+		summary = aiTitle
+	}
+	if summary == "" {
+		summary = firstUserMessage
+	}
+	summary = stripXMLTags(summary)
+	summary = strings.TrimSpace(summary)
+	if utf8.RuneCountInString(summary) > 40 {
+		summary = string([]rune(summary)[:40]) + "..."
+	}
+	return summary, count, cwd
+}
+
+var sessionAITitleRe = regexp.MustCompile(`"aiTitle":"((?:[^"\\]|\\.)*)"`)
+
+// pathUnderAny reports whether p is dir or lives under one of dirs.
+// Comparison is case-insensitive on Windows.
+func pathUnderAny(p string, dirs []string) bool {
+	return sessiondirs.UnderAny(p, dirs)
+}
+
+// findSessionFileIn returns the transcript path for sessionID. It looks in
+// the project directory derived from workDir first, then in the project
+// directories belonging to extraDirs. extraDirs makes /history and /delete
+// work for sessions listed from another work dir without requiring the caller
+// to switch directories first.
+func findSessionFileIn(configHome, workDir string, extraDirs []string, sessionID string) (string, error) {
+	if sessionID == "" {
+		return "", fmt.Errorf("session not found")
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return "", fmt.Errorf("claudecode: resolve work_dir: %w", err)
+	}
+	if projectDir := findProjectDir(configHome, absWorkDir); projectDir != "" {
+		p := filepath.Join(projectDir, sessionID+".jsonl")
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	if len(extraDirs) > 0 {
+		projectsBase := filepath.Join(configHome, "projects")
+		entries, err := os.ReadDir(projectsBase)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				name := strings.ToLower(entry.Name())
+				for _, d := range extraDirs {
+					key := strings.ToLower(encodeClaudeProjectKey(d))
+					if key == "" || (name != key && !strings.HasPrefix(name, key+"-")) {
+						continue
+					}
+					p := filepath.Join(projectsBase, entry.Name(), sessionID+".jsonl")
+					if _, err := os.Stat(p); err == nil {
+						return p, nil
+					}
+					break
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("session file not found: %s", sessionID)
 }
 
 func (a *Agent) DeleteSession(_ context.Context, sessionID string) error {
@@ -672,18 +995,11 @@ func (a *Agent) DeleteSession(_ context.Context, sessionID string) error {
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	extraDirs := append([]string(nil), a.listExtraDirs...)
 	a.mu.RUnlock()
-	absWorkDir, err := filepath.Abs(workDir)
+	path, err := findSessionFileIn(configHome, workDir, extraDirs, sessionID)
 	if err != nil {
-		return fmt.Errorf("claudecode: resolve work_dir: %w", err)
-	}
-	projectDir := findProjectDir(configHome, absWorkDir)
-	if projectDir == "" {
-		return fmt.Errorf("session not found")
-	}
-	path := filepath.Join(projectDir, sessionID+".jsonl")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return fmt.Errorf("session file not found: %s", sessionID)
+		return err
 	}
 	return os.Remove(path)
 }
@@ -802,14 +1118,13 @@ func (a *Agent) GetSessionHistory(_ context.Context, sessionID string, limit int
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	extraDirs := append([]string(nil), a.listExtraDirs...)
 	a.mu.RUnlock()
-	absWorkDir, _ := filepath.Abs(workDir)
-	projectDir := findProjectDir(configHome, absWorkDir)
-	if projectDir == "" {
+
+	path, err := findSessionFileIn(configHome, workDir, extraDirs, sessionID)
+	if err != nil {
 		return nil, fmt.Errorf("claudecode: project dir not found")
 	}
-
-	path := filepath.Join(projectDir, sessionID+".jsonl")
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("claudecode: open session file: %w", err)
@@ -1593,7 +1908,7 @@ func encodeClaudeProjectKey(absPath string) string {
 	// characters with hyphens when deriving the project directory name.
 	var result strings.Builder
 	for _, r := range normalized {
-		if r == '/' || r == ':' || r == '_' || r == ' ' || r == '~' || r == '.' || r == '@' {
+		if r == '/' || r == '\\' || r == ':' || r == '_' || r == ' ' || r == '~' || r == '.' || r == '@' {
 			result.WriteRune('-')
 		} else if r < 128 { // ASCII range (0-127)
 			result.WriteRune(r)

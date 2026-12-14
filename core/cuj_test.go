@@ -1459,6 +1459,32 @@ func TestCUJ_B2_ListShowsAllSessions(t *testing.T) {
 	}
 }
 
+// Viewing another backend is read-only. A subsequent switch must resume the
+// selected transcript with its own CLI and leave other chats alone.
+func TestCUJ_B2_ListAndResumeByAgent(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	root, secondDir := t.TempDir(), t.TempDir()
+	e, other := newListTestEngine(t, root, p)
+	other.rows[0].WorkDir = secondDir
+	const chat = "test:mobile"
+	for _, step := range []struct{ key, command, want string }{
+		{chat, "/list -codex", "Codex Sessions"},
+		{chat, "/status", "claudecode"},
+		{"test:desktop", "/list -claude", "Claude Sessions"},
+		{chat, "/switch 1", "[Codex] secondary conversation"},
+		{chat, "continue", "resumed Codex/other-1 in " + secondDir},
+		{"test:desktop", "/switch 1", "[Claude] primary conversation"},
+		{chat, "/list", "secondary conversation"},
+		{chat, "/list -claude", "primary conversation"},
+		{chat, "/switch 1", "[Claude] primary conversation"},
+		{chat, "continue again", "resumed Claude/primary-1 in " + root},
+	} {
+		if got := sendListCommand(t, e, p, step.key, step.command); !strings.Contains(got, step.want) {
+			t.Fatalf("%s %s: got %q, want %q", step.key, step.command, got, step.want)
+		}
+	}
+}
+
 // CUJ-B4 · /switch creates a side session via NewSideSession;
 // main session's history is untouched.
 func TestCUJ_B4_SideSessionLeavesMainUntouched(t *testing.T) {

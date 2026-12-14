@@ -3,6 +3,7 @@ package codex
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chenhg5/cc-connect/agent/internal/sessiondirs"
 	"github.com/chenhg5/cc-connect/core"
 )
 
@@ -86,16 +88,35 @@ func resolveCodexHomeDir(explicit string) string {
 	return filepath.Join(homeDir, ".codex")
 }
 
-// listCodexSessions scans the codex sessions directory for JSONL transcript
-// files whose cwd matches workDir.
-func listCodexSessions(workDir, codexHome string, extraPrefixes ...[]string) ([]core.AgentSessionInfo, error) {
-	var prefixes []string
-	if len(extraPrefixes) > 0 {
-		prefixes = extraPrefixes[0]
+// current and base are exact work directories. Only configured extra
+// directories include descendants. Scan all matching rollouts in one pass.
+type sessionDirs struct {
+	current, base string
+	extra         []string
+}
+
+func (d sessionDirs) match(cwd string) (string, bool) {
+	if d.current == "" || (cwd != "" && sessiondirs.Equal(cwd, d.current)) {
+		return "", true
 	}
-	absWorkDir, err := filepath.Abs(workDir)
-	if err != nil {
-		absWorkDir = workDir
+	if cwd == "" {
+		// Preserve the legacy single-directory behavior for old rollouts.
+		return "", len(d.extra) == 0
+	}
+	if (d.base != "" && sessiondirs.Equal(cwd, d.base)) || sessiondirs.UnderAny(cwd, d.extra) {
+		return filepath.Clean(cwd), true
+	}
+	return "", false
+}
+
+func listCodexSessions(ctx context.Context, dirs sessionDirs, codexHome string, prefixes []string) ([]core.AgentSessionInfo, error) {
+	if abs, err := filepath.Abs(dirs.current); err == nil {
+		dirs.current = abs
+	}
+	if dirs.base != "" {
+		if abs, err := filepath.Abs(dirs.base); err == nil {
+			dirs.base = abs
+		}
 	}
 
 	sessionsDir := filepath.Join(resolveCodexHomeDir(codexHome), "sessions")
@@ -125,7 +146,10 @@ func listCodexSessions(workDir, codexHome string, extraPrefixes ...[]string) ([]
 	}
 	sessionsByID := make(map[string]sessionAggregate)
 	for _, f := range files {
-		info, firstPrompt := parseCodexSessionFileDetail(f, absWorkDir, prefixes)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		info, firstPrompt := parseCodexSessionFileDetail(f, dirs, prefixes)
 		if info != nil {
 			if title := sessionTitles[info.ID]; title != "" {
 				if titleRunes := []rune(title); len(titleRunes) > 60 {
@@ -142,6 +166,7 @@ func listCodexSessions(workDir, codexHome string, extraPrefixes ...[]string) ([]
 			} else if info.ModifiedAt.After(previous.info.ModifiedAt) {
 				previous.info.ModifiedAt = info.ModifiedAt
 				previous.info.MessageCount = info.MessageCount
+				previous.info.WorkDir = info.WorkDir
 			}
 			if info.Summary != "" && (!previous.hasSummary || info.ModifiedAt.Before(previous.firstSummaryAt)) {
 				previous.info.Summary = info.Summary
@@ -160,11 +185,13 @@ func listCodexSessions(workDir, codexHome string, extraPrefixes ...[]string) ([]
 		if isInternalPrompt(aggregate.firstPrompt, effectiveInternalPromptPrefixes(prefixes)) {
 			continue
 		}
-		patchSessionSource(aggregate.info.ID, codexHome)
 		sessions = append(sessions, aggregate.info)
 	}
 
 	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].ModifiedAt.Equal(sessions[j].ModifiedAt) {
+			return sessions[i].ID < sessions[j].ID
+		}
 		return sessions[i].ModifiedAt.After(sessions[j].ModifiedAt)
 	})
 
@@ -211,14 +238,14 @@ func parseCodexSessionFile(path, filterCwd string, extraPrefixes ...[]string) *c
 	if len(extraPrefixes) > 0 {
 		customPrefixes = extraPrefixes[0]
 	}
-	info, firstPrompt := parseCodexSessionFileDetail(path, filterCwd, customPrefixes)
+	info, firstPrompt := parseCodexSessionFileDetail(path, sessionDirs{current: filterCwd}, customPrefixes)
 	if isInternalPrompt(firstPrompt, effectiveInternalPromptPrefixes(customPrefixes)) {
 		return nil
 	}
 	return info
 }
 
-func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string) (*core.AgentSessionInfo, string) {
+func parseCodexSessionFileDetail(path string, dirs sessionDirs, customPrefixes []string) (*core.AgentSessionInfo, string) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, ""
@@ -231,8 +258,7 @@ func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string
 	}
 
 	var sessionID string
-	var sessionCwd string
-	var sessionSource json.RawMessage
+	var workDir string
 	var summary string
 	var firstPrompt string
 	var msgCount int
@@ -270,9 +296,14 @@ func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string
 				slog.Warn("codex: decode session metadata", "path", path, "error", err)
 				return nil, ""
 			}
+			// Reject other workspaces and child rollouts before reading the
+			// rest of the file, which may be many megabytes.
+			var match bool
+			workDir, match = dirs.match(meta.Cwd)
+			if !match || isSubagentSessionSource(meta.Source) {
+				return nil, ""
+			}
 			sessionID = meta.ID
-			sessionCwd = meta.Cwd
-			sessionSource = meta.Source
 
 		case "response_item":
 			var item struct {
@@ -318,15 +349,7 @@ func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string
 		return nil, ""
 	}
 
-	// Filter by cwd
-	if filterCwd != "" && sessionCwd != "" && sessionCwd != filterCwd {
-		return nil, ""
-	}
-
 	if sessionID == "" {
-		return nil, ""
-	}
-	if isSubagentSessionSource(sessionSource) {
 		return nil, ""
 	}
 
@@ -336,6 +359,7 @@ func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string
 
 	return &core.AgentSessionInfo{
 		ID:           sessionID,
+		WorkDir:      workDir,
 		Summary:      summary,
 		MessageCount: msgCount,
 		ModifiedAt:   stat.ModTime(),

@@ -252,6 +252,10 @@ const (
 	MsgHelpToolsSection          MsgKey = "help_tools_section"
 	MsgHelpSystemSection         MsgKey = "help_system_section"
 	MsgHelpTip                   MsgKey = "help_tip"
+	MsgListUsage                 MsgKey = "list_usage"
+	MsgListAgentUnavailable      MsgKey = "list_agent_unavailable"
+	MsgSwitchUsage               MsgKey = "switch_usage"
+	MsgRefreshActiveList         MsgKey = "refresh_active_list"
 	MsgListTitle                 MsgKey = "list_title"
 	MsgListTitlePaged            MsgKey = "list_title_paged"
 	MsgListEmpty                 MsgKey = "list_empty"
@@ -1090,7 +1094,7 @@ var messages = map[MsgKey]map[Language]string{
 	MsgHelp: {
 		LangEnglish: "📖 Available Commands\n\n" +
 			"/new [name]\n  Start a new session\n\n" +
-			"/list\n  List agent sessions\n\n" +
+			"/list [-agent] [page]\n  List agent sessions\n\n" +
 			"/search <keyword>\n  Search sessions by name or ID\n\n" +
 			"/switch <number>\n  Resume a session by its list number\n\n" +
 			"/delete <number>|1,2,3|3-7|1,3-5,8\n  Delete sessions by list number(s)\n\n" +
@@ -1134,7 +1138,7 @@ var messages = map[MsgKey]map[Language]string{
 			"Permission modes: default / edit / plan / yolo",
 		LangChinese: "📖 可用命令\n\n" +
 			"/new [名称]\n  创建新会话\n\n" +
-			"/list\n  列出 Agent 会话列表\n\n" +
+			"/list [-助手名] [页码]\n  列出 Agent 会话列表\n\n" +
 			"/search <关键词>\n  搜索会话名称或 ID\n\n" +
 			"/switch <序号>\n  按列表序号切换会话\n\n" +
 			"/delete <序号>|1,2,3|3-7|1,3-5,8\n  按列表序号批量/单个删除会话\n\n" +
@@ -1178,7 +1182,7 @@ var messages = map[MsgKey]map[Language]string{
 			"权限模式：default / edit / plan / yolo",
 		LangTraditionalChinese: "📖 可用命令\n\n" +
 			"/new [名稱]\n  建立新會話\n\n" +
-			"/list\n  列出 Agent 會話列表\n\n" +
+			"/list [-助手名稱] [頁碼]\n  列出 Agent 會話列表\n\n" +
 			"/search <關鍵詞>\n  搜尋會話名稱或 ID\n\n" +
 			"/switch <序號>\n  按列表序號切換會話\n\n" +
 			"/delete <序號>|1,2,3|3-7|1,3-5,8\n  按列表序號批量/單筆刪除會話\n\n" +
@@ -1221,7 +1225,7 @@ var messages = map[MsgKey]map[Language]string{
 			"權限模式：default / edit / plan / yolo",
 		LangJapanese: "📖 利用可能なコマンド\n\n" +
 			"/new [名前]\n  新しいセッションを開始\n\n" +
-			"/list\n  エージェントセッション一覧\n\n" +
+			"/list [-エージェント名] [ページ]\n  エージェントセッション一覧\n\n" +
 			"/switch <番号>\n  リスト番号でセッションを切り替え\n\n" +
 			"/delete <番号>|1,2,3|3-7|1,3-5,8\n  リスト番号でセッションを単体/複数削除\n\n" +
 			"/name [番号] <名前>\n  セッションに名前を付ける\n\n" +
@@ -1263,7 +1267,7 @@ var messages = map[MsgKey]map[Language]string{
 			"権限モード: default / edit / plan / yolo",
 		LangSpanish: "📖 Comandos disponibles\n\n" +
 			"/new [nombre]\n  Iniciar una nueva sesión\n\n" +
-			"/list\n  Listar sesiones del agente\n\n" +
+			"/list [-agente] [página]\n  Listar sesiones del agente\n\n" +
 			"/switch <número>\n  Reanudar sesión por su número en la lista\n\n" +
 			"/delete <número>|1,2,3|3-7|1,3-5,8\n  Eliminar una o varias sesiones por número de lista\n\n" +
 			"/name [número] <texto>\n  Nombrar una sesión para fácil identificación\n\n" +
@@ -1505,6 +1509,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "提示：命令支持前綴匹配，如 /pro l = /provider list",
 		LangJapanese:           "ヒント：コマンドはプレフィックスマッチに対応、例: /pro l = /provider list",
 		LangSpanish:            "Consejo: Los comandos admiten coincidencia por prefijo, ej. /pro l = /provider list",
+	},
+	MsgListUsage: {
+		LangEnglish:            "Usage: /list [-agent] [page]",
+		LangChinese:            "用法：/list [-助手名] [页码]",
+		LangTraditionalChinese: "用法：/list [-助手名稱] [頁碼]",
+		LangJapanese:           "使い方：/list [-エージェント名] [ページ]",
+		LangSpanish:            "Uso: /list [-agente] [página]",
+	},
+	MsgListAgentUnavailable: {
+		LangEnglish:            "Agent %s is unavailable. Available selectors: %s",
+		LangChinese:            "当前项目未启用 %s。可用参数：%s",
+		LangTraditionalChinese: "目前專案未啟用 %s。可用參數：%s",
+		LangJapanese:           "このプロジェクトでは %s は利用できません。利用可能な指定：%s",
+		LangSpanish:            "El agente %s no está disponible. Opciones: %s",
+	},
+	MsgSwitchUsage: {
+		LangEnglish:            "Usage: /switch [-agent] <number | id_prefix | name>",
+		LangChinese:            "用法：/switch [-助手名] <序号、ID 前缀或名称>",
+		LangTraditionalChinese: "用法：/switch [-助手名稱] <序號、ID 前綴或名稱>",
+		LangJapanese:           "使い方：/switch [-エージェント名] <番号、ID の先頭または名前>",
+		LangSpanish:            "Uso: /switch [-agente] <número, prefijo del ID o nombre>",
+	},
+	MsgRefreshActiveList: {
+		LangEnglish:            "The numbers in that list belong to another agent. Use /switch to select a session or /list to see the active agent's numbers.",
+		LangChinese:            "上次列表的序号属于另一个助手。请先用 /switch 切换会话，或用 /list 查看当前助手的序号。",
+		LangTraditionalChinese: "上次清單的序號屬於另一個助手。請先用 /switch 切換會話，或用 /list 查看目前助手的序號。",
+		LangJapanese:           "前のリストは別のエージェントのものです。/switch で切り替えるか、/list で現在の番号を確認してください。",
+		LangSpanish:            "La última lista corresponde a otro agente. Usa /switch para cambiar de sesión o /list para ver los números del agente activo.",
 	},
 	MsgListTitle: {
 		LangEnglish:            "**%s Sessions** (%d)\n\n",
