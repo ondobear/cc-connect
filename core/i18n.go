@@ -578,6 +578,7 @@ const (
 	MsgSteerDelivered     MsgKey = "steer_delivered"
 	MsgInterruptDelivered MsgKey = "interrupt_delivered"
 	MsgStaleLockRecovered MsgKey = "stale_lock_recovered"
+	MsgPermissionExpired  MsgKey = "permission_expired"
 
 	// Agent-emitted notices. Agents render these through LocalizedMessage so a
 	// notice written by the agent layer still follows the operator's language.
@@ -3461,6 +3462,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "🔀 原 Codex 會話 %s 正在別處打開（佔用寫鎖），已自動分叉出新會話 %s 繼續，上下文已繼承。",
 		LangJapanese:           "🔀 元の Codex セッション %s は別の場所で開いているため（書き込みロック）、新しいセッション %s にフォークして続行しました。コンテキストは引き継がれています。",
 		LangSpanish:            "🔀 La sesión de Codex %s está abierta en otro lugar (bloqueo de escritura); bifurqué a la sesión %s y conservé el contexto.",
+	},
+	MsgPermissionExpired: {
+		LangEnglish:            "⌛ That permission request has expired (it timed out and was auto-denied). Ask the agent to try again if you still want it to run.",
+		LangChinese:            "⌛ 这条权限请求已超时失效（已自动拒绝）。如果还想让它执行，再发一条消息让它重试。",
+		LangTraditionalChinese: "⌛ 這條權限請求已超時失效（已自動拒絕）。如果還想讓它執行，再發一則訊息讓它重試。",
+		LangJapanese:           "⌛ この権限リクエストは期限切れです（自動的に拒否されました）。実行したい場合は、もう一度メッセージを送って再試行させてください。",
+		LangSpanish:            "⌛ Esa solicitud de permiso ya caducó (se rechazó automáticamente). Si aún quieres que se ejecute, vuelve a pedírselo al agente.",
 	},
 	MsgCommandTimeout: {
 		LangEnglish:            "⏰ Command timed out (60s): `%s`",

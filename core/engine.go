@@ -3905,6 +3905,18 @@ func (e *Engine) handleVoiceMessage(p Platform, msg *Message) {
 // Permission handling
 // ──────────────────────────────────────────────────────────────
 
+// replyPermissionError reports a failed RespondPermission. An expired request
+// (it timed out and was auto-denied, or was already answered) gets its own
+// explanation; anything else falls back to the generic error text.
+func (e *Engine) replyPermissionError(p Platform, replyCtx any, err error) {
+	slog.Error("failed to send permission response", "error", err)
+	if errors.Is(err, ErrPermissionExpired) {
+		e.reply(p, replyCtx, e.i18n.T(MsgPermissionExpired))
+		return
+	}
+	e.reply(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+}
+
 func (e *Engine) handlePendingPermission(p Platform, msg *Message, content string, interactiveKey string) bool {
 	iKey := interactiveKey
 	if iKey == "" {
@@ -4039,8 +4051,7 @@ found:
 			Behavior:     "allow",
 			UpdatedInput: pending.ToolInput,
 		}); err != nil {
-			slog.Error("failed to send permission response", "error", err)
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			e.replyPermissionError(p, msg.ReplyCtx, err)
 		} else {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPermissionApproveAll))
 		}
@@ -4049,8 +4060,7 @@ found:
 			Behavior:     "allow",
 			UpdatedInput: pending.ToolInput,
 		}); err != nil {
-			slog.Error("failed to send permission response", "error", err)
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			e.replyPermissionError(p, msg.ReplyCtx, err)
 		} else if _, hasButtons := p.(InlineButtonSender); !hasButtons {
 			// Platforms with native inline buttons already acknowledge the click
 			// client-side (visited state); an extra text confirmation is noise.
@@ -4061,9 +4071,10 @@ found:
 			Behavior: "deny",
 			Message:  "User denied this tool use.",
 		}); err != nil {
-			slog.Error("failed to send deny response", "error", err)
+			e.replyPermissionError(p, msg.ReplyCtx, err)
+		} else {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPermissionDenied))
 		}
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPermissionDenied))
 	} else {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPermissionHint))
 		return true

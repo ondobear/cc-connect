@@ -228,6 +228,13 @@ const (
 	// defaultRequestUserInputTimeout is how long an item/tool/requestUserInput
 	// (AskUserQuestion) waits for the user's answer before declining.
 	defaultRequestUserInputTimeout = 5 * time.Minute
+
+	// defaultApprovalTimeout is how long an approval request
+	// (command/fileChange/permissions) waits for the user before it is
+	// auto-denied. Phone IM users routinely answer minutes later; a 5-minute
+	// window expired while the prompt was still the newest thing on screen,
+	// and the late "allow" then resolved against a request that was gone.
+	defaultApprovalTimeout = 15 * time.Minute
 )
 
 // userInputTimeout returns the configured AskUserQuestion wait, or the default.
@@ -702,7 +709,9 @@ func (s *appServerSession) RespondPermission(requestID string, result core.Permi
 	ch := s.pendingApprovals[requestID]
 	s.approvalsMu.Unlock()
 	if ch == nil {
-		return fmt.Errorf("codex app-server: no pending approval for request %s", requestID)
+		// The request timed out (auto-denied) or was already answered. Callers
+		// surface a "request expired" notice instead of this internal error.
+		return fmt.Errorf("codex app-server: %w: request %s", core.ErrPermissionExpired, requestID)
 	}
 	select {
 	case ch <- result:
@@ -811,7 +820,7 @@ func (s *appServerSession) handleApprovalRequest(rawID json.RawMessage, method s
 	})
 
 	go func() {
-		timer := time.NewTimer(5 * time.Minute)
+		timer := time.NewTimer(defaultApprovalTimeout)
 		defer timer.Stop()
 		var result core.PermissionResult
 		select {
@@ -858,7 +867,7 @@ func (s *appServerSession) handlePermissionsApproval(rawID json.RawMessage, para
 	})
 
 	go func() {
-		timer := time.NewTimer(5 * time.Minute)
+		timer := time.NewTimer(defaultApprovalTimeout)
 		defer timer.Stop()
 		var result core.PermissionResult
 		select {

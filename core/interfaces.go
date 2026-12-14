@@ -47,6 +47,12 @@ type Platform interface {
 // ErrNotSupported indicates a platform doesn't support a particular operation.
 var ErrNotSupported = errors.New("operation not supported by this platform")
 
+// ErrPermissionExpired means the agent no longer has the permission request
+// the user just answered: it timed out and was auto-denied, or was already
+// answered. Callers should tell the user the request is gone instead of
+// echoing the adapter's internal error.
+var ErrPermissionExpired = errors.New("permission request expired")
+
 // ErrMaybeDelivered marks a send error where the platform reported a failure
 // but the message may in fact have reached the chat. A caller must NOT blindly
 // re-send on such an error, or it will post a second copy of the same reply.
