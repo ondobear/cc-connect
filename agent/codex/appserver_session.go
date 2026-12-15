@@ -1482,6 +1482,10 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		}
 		text, _ := item["text"].(string)
 		if strings.TrimSpace(text) != "" {
+			if item["phase"] == "commentary" {
+				s.emit(core.Event{Type: core.EventThinking, Content: text, PublicProgress: true})
+				return
+			}
 			s.stateMu.Lock()
 			s.pendingMsgs = append(s.pendingMsgs, text)
 			s.stateMu.Unlock()
@@ -1811,7 +1815,7 @@ func (s *appServerSession) flushPendingAsThinking() {
 
 	for _, text := range msgs {
 		if strings.TrimSpace(text) != "" {
-			s.emit(core.Event{Type: core.EventThinking, Content: text})
+			s.emit(core.Event{Type: core.EventThinking, Content: text, PublicProgress: true})
 		}
 	}
 }

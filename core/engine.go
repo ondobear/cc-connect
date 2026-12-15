@@ -1543,47 +1543,6 @@ func (e *Engine) SetSteerOnNewMessage(on bool) {
 	e.steerOnNewMessage = on
 }
 
-// A slow model makes a chat look dead: the turn keeps running for minutes and,
-// in quiet mode, nothing is sent until the final reply. These notices break
-// the silence a few times at most.
-const (
-	turnProgressFirstDelay = 1 * time.Minute
-	turnProgressInterval   = 2 * time.Minute
-	turnProgressMax        = 3
-)
-
-// watchTurnProgress posts "still working" notices while this turn runs long.
-// It stops when the turn ends, when the cap is reached, or on shutdown. The
-// busy check keeps a notice from trailing a reply that already went out.
-func (e *Engine) watchTurnProgress(p Platform, msg *Message, session *Session) func() {
-	return e.watchTurnProgressWith(p, msg, session, turnProgressFirstDelay, turnProgressInterval, turnProgressMax)
-}
-
-// watchTurnProgressWith is watchTurnProgress with explicit timing, so tests can
-// exercise the stop conditions without waiting minutes.
-func (e *Engine) watchTurnProgressWith(p Platform, msg *Message, session *Session, first, interval time.Duration, max int) func() {
-	done := make(chan struct{})
-	go func() {
-		timer := time.NewTimer(first)
-		defer timer.Stop()
-		for sent := 1; sent <= max; sent++ {
-			select {
-			case <-done:
-				return
-			case <-e.ctx.Done():
-				return
-			case <-timer.C:
-			}
-			if !session.Busy() {
-				return
-			}
-			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgTurnStillRunning, int(session.BusyFor().Minutes())))
-			timer.Reset(interval)
-		}
-	}()
-	return func() { close(done) }
-}
-
 // steerIntoRunningTurn writes msg into the agent's running turn. Claude Code
 // in stream-json mode picks a mid-turn user message up at its next step
 // (same as typing in the terminal while it works); Codex app-server takes it
@@ -4489,8 +4448,6 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 
 	turnStart := time.Now()
-	stopTurnProgress := e.watchTurnProgress(p, msg, session)
-	defer stopTurnProgress()
 
 	e.i18n.DetectAndSet(msg.Content)
 	session.AddHistory("user", msg.Content)
@@ -6140,11 +6097,28 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 	events := state.agentSession.Events()
 	stopCh := state.stopSignal()
+	// Serialize digests and final replies. Ticks never reset the idle timeout.
+	var progress turnProgress
+	progressTimer := time.NewTimer(time.Until(turnStart.Add(turnProgressInterval)))
+	defer progressTimer.Stop()
 	for {
 		var event Event
 		var ok bool
 
 		select {
+		case <-progressTimer.C:
+			elapsed := time.Since(turnStart)
+			progressTimer.Reset(turnProgressInterval - elapsed%turnProgressInterval)
+			gen, _ := session.busyLockSnapshot()
+			state.mu.Lock()
+			target, stopped := state.platform, state.stopped || state.turnCancelled
+			state.mu.Unlock()
+			if !stopped && gen != 0 && gen == lockGen && e.ctx.Err() == nil {
+				if err := e.replyWithError(target, replyCtx, progress.summary(e, elapsed)); err == nil {
+					progress.sent()
+				}
+			}
+			continue
 		case <-stopCh:
 			if e.streamPreview.StopBehavior == StopBehaviorFreeze {
 				sp.freeze()
@@ -6304,6 +6278,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// rewritten answer. Discard only per-segment assistant text state so
 			// final aggregation cannot concatenate the invalid draft.
 			textParts = nil
+			progress = turnProgress{}
 			segmentStart = 0
 			silentHold = false
 			partialText = ""
@@ -6312,6 +6287,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			lastRichCardLen = 0
 
 		case EventThinking:
+			if event.PublicProgress && e.display.Mode == "quiet" {
+				progress.add(event.Content)
+			}
 			if isEllipsisOnly(event.Content) {
 				break
 			}
@@ -6407,6 +6385,13 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 		case EventToolUse:
 			toolCount++
+			if e.display.Mode == "quiet" {
+				progress.calls++
+				// Only a tool boundary confirms this isn't a partial final answer.
+				if !hasRichCard && streamCard == nil && !sp.canPreview() && !silentHold {
+					progress.capture(textParts, segmentStart)
+				}
+			}
 			if hasRichCard {
 				// When tool messages are suppressed, skip card updates on tool events.
 				if !e.display.ToolMessages {
@@ -6547,6 +6532,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 
 		case EventToolResult:
+			if e.display.Mode == "quiet" {
+				progress.results++
+			}
 			if e.display.ToolMessages {
 				result := strings.TrimSpace(event.ToolResult)
 				if result == "" {
@@ -7035,6 +7023,24 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			session.AddHistory("assistant", baseResponse)
 			sessions.Save()
 
+			// History keeps all segments. Only remove delivered prefixes from
+			// outbound text, before silent markers, labels and footers are applied.
+			if progress.delivered > 0 && progress.delivered <= len(textParts) {
+				prefix := ctxSelfReportRe.ReplaceAllString(strings.Join(textParts[:progress.delivered], ""), "")
+				remaining := strings.TrimPrefix(baseResponse, prefix)
+				if progress.delivered == len(textParts) {
+					// Some agents only supply their final answer in EventResult.
+					remaining = strings.TrimPrefix(event.Content, strings.Join(textParts, ""))
+					if e.display.HideAgentFooter {
+						remaining = stripAgentFooterLines(remaining)
+					}
+					remaining = ctxSelfReportRe.ReplaceAllString(remaining, "")
+				}
+				if strings.TrimSpace(remaining) != "" {
+					baseResponse, cleanResponse = remaining, remaining
+				}
+			}
+
 			isSilent := isSilentReply(baseResponse)
 			if !isSilent {
 				if stripped, ok := stripTrailingSilent(baseResponse); ok {
@@ -7422,6 +7428,8 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				segmentStart = 0
 				toolCount = 0
 				turnStart = time.Now()
+				progress = turnProgress{}
+				progressTimer.Reset(turnProgressInterval)
 				firstEventLogged = false
 				waitStart = time.Now()
 				// Reassign the local replyCtx parameter to the queued message's

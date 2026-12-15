@@ -580,6 +580,7 @@ const (
 	MsgStaleLockRecovered MsgKey = "stale_lock_recovered"
 	MsgPermissionExpired  MsgKey = "permission_expired"
 	MsgTurnStillRunning   MsgKey = "turn_still_running"
+	MsgTurnActivity       MsgKey = "turn_activity"
 
 	// Agent-emitted notices. Agents render these through LocalizedMessage so a
 	// notice written by the agent layer still follows the operator's language.
@@ -3444,11 +3445,18 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "💬 Añadido al turno en curso (lleva %d min); se atenderá al terminar este paso",
 	},
 	MsgTurnStillRunning: {
-		LangEnglish:            "⏳ Still working — %d minutes so far. The model is slow right now; I'll reply as soon as it finishes.",
-		LangChinese:            "⏳ 仍在处理，已运行 %d 分钟。模型这次比较慢，一有结果就回你。",
-		LangTraditionalChinese: "⏳ 仍在處理，已執行 %d 分鐘。模型這次比較慢，有結果就回你。",
-		LangJapanese:           "⏳ 処理中です（%d 分経過）。今回のモデルは遅めです。終わり次第返信します。",
-		LangSpanish:            "⏳ Sigo trabajando: %d minutos. El modelo está lento ahora; responderé en cuanto termine.",
+		LangEnglish:            "⏳ Still working · %d min elapsed",
+		LangChinese:            "⏳ 仍在处理 · 已运行 %d 分钟",
+		LangTraditionalChinese: "⏳ 仍在處理 · 已執行 %d 分鐘",
+		LangJapanese:           "⏳ 処理中 · %d 分経過",
+		LangSpanish:            "⏳ En curso · %d min transcurridos",
+	},
+	MsgTurnActivity: {
+		LangEnglish:            "Since last update: %d tool calls, %d results received.",
+		LangChinese:            "本时段调用工具 %d 次，收到 %d 条结果。",
+		LangTraditionalChinese: "本時段呼叫工具 %d 次，收到 %d 筆結果。",
+		LangJapanese:           "今回のツール呼び出し %d 回、結果受信 %d 件。",
+		LangSpanish:            "En este intervalo: %d llamadas a herramientas y %d resultados recibidos.",
 	},
 	MsgInterruptDelivered: {
 		LangEnglish:            "⚡ Interrupted the previous turn; processing the new message",

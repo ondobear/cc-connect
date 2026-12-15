@@ -526,7 +526,7 @@ func (cs *codexSession) flushPendingAsThinking() {
 		if cs.ctx.Err() != nil {
 			return
 		}
-		evt := core.Event{Type: core.EventThinking, Content: text}
+		evt := core.Event{Type: core.EventThinking, Content: text, PublicProgress: true}
 		select {
 		case cs.events <- evt:
 		case <-cs.ctx.Done():
@@ -627,6 +627,9 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 		text := extractItemText(item, "content", "output_text")
 		if text != "" {
 			cs.pendingMsgs = append(cs.pendingMsgs, text)
+			if item["phase"] == "commentary" {
+				cs.flushPendingAsThinking()
+			}
 		}
 
 	case "command_execution":

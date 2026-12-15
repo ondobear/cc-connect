@@ -19,6 +19,29 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+func TestAppServerSession_PublicProgressDoesNotIncludeReasoningOrFinal(t *testing.T) {
+	s, _ := newSendTestSession(t, "turn")
+	s.handleItemCompleted(map[string]any{"type": "agentMessage", "phase": "commentary", "text": "checking"})
+	s.handleItemCompleted(map[string]any{"type": "reasoning", "summary": []any{"internal"}})
+	s.handleItemCompleted(map[string]any{"type": "agentMessage", "text": "before tool"})
+	s.flushPendingAsThinking()
+	s.handleItemCompleted(map[string]any{"type": "agentMessage", "phase": "final_answer", "text": "done"})
+	s.completeTurn()
+	var progress, final []string
+	for len(s.events) > 0 {
+		event := <-s.events
+		if event.PublicProgress {
+			progress = append(progress, event.Content)
+		}
+		if event.Type == core.EventText {
+			final = append(final, event.Content)
+		}
+	}
+	if strings.Join(progress, ",") != "checking,before tool" || strings.Join(final, ",") != "done" {
+		t.Fatalf("progress=%q final=%q", progress, final)
+	}
+}
+
 func TestAppServerSession_ApplyThreadRuntimeState(t *testing.T) {
 	s := &appServerSession{}
 	effort := "xhigh"
