@@ -554,6 +554,29 @@ func (a *Agent) ValidateSessionID(_ context.Context, sessionID string) bool {
 	return err == nil
 }
 
+// StoredContextUsage uses the same bounded tail reader as attach-time
+// recovery, while the engine can still choose not to resume this session.
+func (a *Agent) StoredContextUsage(sessionID string) *core.ContextUsage {
+	if !filepath.IsLocal(sessionID) || filepath.Base(sessionID) != sessionID || sessionID == "." || sessionID == core.ContinueSession {
+		return nil
+	}
+	a.mu.RLock()
+	workDir, window := a.workDir, a.contextWindowTokens
+	extraDirs := append([]string(nil), a.listExtraDirs...)
+	env := append([]string(nil), a.configEnv...)
+	a.mu.RUnlock()
+	home := configHomeFromEnv(env)
+	if home == "" || workDir == "" {
+		return nil
+	}
+	path, err := findSessionFileIn(home, workDir, extraDirs, sessionID)
+	if err != nil {
+		return nil
+	}
+	usage, _ := tailUsageFromTranscript(path, transcriptRecoveryWindow, window)
+	return usage
+}
+
 // validateSessionIDInProject checks whether sessionID has a .jsonl file
 // under the per-project directory that Claude Code derives from workDir.
 // configHome is the Claude config directory (~/.claude or a per-project
@@ -603,6 +626,19 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 		activeProviderName = a.providers[activeIdx].Name
 		if m := a.providers[activeIdx].Model; m != "" {
 			model = m
+		}
+	}
+	// Local patch 0005: per-session model/effort override carried in the
+	// StartSession context. It wins over the project/provider default for this
+	// process only and never mutates the shared agent settings.
+	if o := core.SessionStartOverridesFromContext(ctx); o.Model != "" || o.Effort != "" {
+		if o.Model != "" {
+			model = o.Model
+		}
+		if o.Effort != "" {
+			if eff := normalizeEffort(o.Effort); eff != "" {
+				effort = eff
+			}
 		}
 	}
 	slog.Debug("claudecode: StartSession provider state",

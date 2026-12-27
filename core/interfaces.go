@@ -568,6 +568,13 @@ type ContextUsageReporter interface {
 	GetContextUsage() *ContextUsage
 }
 
+// StoredContextUsageReporter lets an agent look up the last prompt size
+// before resuming an older session that has no saved usage. A nil result
+// leaves the normal resume path unchanged.
+type StoredContextUsageReporter interface {
+	StoredContextUsage(sessionID string) *ContextUsage
+}
+
 // UsageSourceReporter is an optional refinement of ContextUsageReporter: it
 // reports where the current usage value came from. Used by auto-compress to
 // distinguish a live API-reported number ("event") from one recovered out of

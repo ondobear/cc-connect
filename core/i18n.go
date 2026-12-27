@@ -548,6 +548,7 @@ const (
 	MsgPreviousTaskUnconfirmed MsgKey = "previous_task_unconfirmed"
 	MsgQueuedMessagesDropped   MsgKey = "queued_messages_dropped"
 	MsgSessionAutoResetIdle    MsgKey = "session_auto_reset_idle"
+	MsgSessionAutoResetContext MsgKey = "session_auto_reset_context"
 	MsgSessionClosingGraceful  MsgKey = "session_closing_graceful"
 
 	MsgDeleteUsage              MsgKey = "delete_usage"
@@ -3394,6 +3395,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏰ 因閒置超過 %d 分鐘，已自動切換到新會話。",
 		LangJapanese:           "⏰ %d 分以上操作がなかったため、新しいセッションに自動切り替えました。",
 		LangSpanish:            "⏰ La sesión se reinició automáticamente tras %d minuto(s) de inactividad.",
+	},
+	MsgSessionAutoResetContext: {
+		LangEnglish:            "🔄 The last turn reached %dk tokens of context; started a fresh session for this message (threshold %dk).",
+		LangChinese:            "🔄 上一轮上下文已达 %d 千 token，本条消息已自动切到新会话（阈值 %d 千）。",
+		LangTraditionalChinese: "🔄 上一輪上下文已達 %d 千 token，本則訊息已自動切到新會話（閾值 %d 千）。",
+		LangJapanese:           "🔄 前のターンでコンテキストが %d 千トークンに達したため、このメッセージから新しいセッションに切り替えました（しきい値 %d 千）。",
+		LangSpanish:            "🔄 El turno anterior alcanzó %d k tokens de contexto; se inició una sesión nueva para este mensaje (umbral %d k).",
 	},
 	MsgSessionClosingGraceful: {
 		LangEnglish:            "⏳ Wrapping up your previous session (usually a few seconds, up to 2 minutes). Your new session will start automatically.",

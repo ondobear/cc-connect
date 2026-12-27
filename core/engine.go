@@ -465,6 +465,9 @@ type Engine struct {
 	// processInteractiveEvents.
 	autoCompressAllowHeuristic bool
 	resetOnIdle                time.Duration
+	// Local patch 0005: rotate to a fresh session at the next user message when
+	// the last recorded prompt size reaches this many tokens. 0 disables.
+	sessionRotateTokens int
 
 	// Reply footer composition flags. The footer renders up to two lines:
 	//   line 1 — model · [effort ·] out/in/cw/cr · ctx%   (gated by showContextIndicator)
@@ -1040,6 +1043,17 @@ func (e *Engine) SetResetOnIdle(d time.Duration) {
 		return
 	}
 	e.resetOnIdle = d
+}
+
+// SetSessionRotateTokens configures session_rotate_tokens (local patch 0005):
+// when the last finished turn reported a prompt of at least n tokens, the next
+// user message starts a fresh session. 0 or negative disables rotation.
+func (e *Engine) SetSessionRotateTokens(n int) {
+	if n <= 0 {
+		e.sessionRotateTokens = 0
+		return
+	}
+	e.sessionRotateTokens = n
 }
 
 // SetAgentSessionIdleTimeout 配置单轮正常结束后的 live agent 空闲关闭时间。
@@ -3229,6 +3243,15 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		return
 	}
 
+	// Local patch 0005: optional 〔model/effort〕 prefix selects model/effort
+	// for this session only (e.g. 〔opus/high〕, 〔/low〕, 〔default〕). It is
+	// stripped from the text before the agent sees the message.
+	sessionOverride := sessionOverrideMarker{}
+	if rest, ov := parseSessionOverridePrefix(content); ov.present {
+		content = rest
+		sessionOverride = ov
+	}
+
 	// Resolve aliases on user text BEFORE merging ExtraContent, so reply
 	// quotes and platform context survive alias resolution (PR #420 fix).
 	content = e.resolveAlias(content)
@@ -3519,6 +3542,19 @@ sessionLocked:
 	if rotated, rgen := e.maybeAutoResetSessionOnIdle(p, msg, sessions, interactiveKey, session, lockGen); rotated != nil {
 		session = rotated
 		lockGen = rgen
+	}
+	// Local patch 0005: rotate to a fresh session at the next user message
+	// once the last finished turn's prompt reached session_rotate_tokens.
+	if rotated, rgen := e.maybeRotateSessionOnContext(p, msg, agent, sessions, interactiveKey, session, lockGen); rotated != nil {
+		session = rotated
+		lockGen = rgen
+	}
+	// Local patch 0005: a 〔model/effort〕 prefix overrides only this session.
+	// Close the live agent process when the override changed so the next
+	// StartSession picks up the new --model/--effort; --resume keeps context.
+	if applySessionOverride(session, sessionOverride) {
+		sessions.Save()
+		e.cleanupInteractiveState(interactiveKey)
 	}
 	// Record that a real user message is being processed. This keeps
 	// LastUserActivity separate from UpdatedAt (bumped by every Unlock), so
@@ -4911,8 +4947,11 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	isResume := startSessionID != ""
+	// Local patch 0005: carry this session's model/effort overrides to the
+	// agent process being started; other sessions are unaffected.
+	startCtx := WithSessionStartOverrides(e.ctx, SessionStartOverrides{Model: session.GetModelOverride(), Effort: session.GetEffortOverride()})
 	startAt := time.Now()
-	agentSession, err := agent.StartSession(e.ctx, startSessionID)
+	agentSession, err := agent.StartSession(startCtx, startSessionID)
 	startElapsed := time.Since(startAt)
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
@@ -4925,7 +4964,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			session.SetAgentSessionID("", agent.Name())
 			sessions.Save()
 			startAt = time.Now()
-			agentSession, err = agent.StartSession(e.ctx, "")
+			agentSession, err = agent.StartSession(startCtx, "")
 			startElapsed = time.Since(startAt)
 			if err == nil {
 				slog.Info("fresh session started after resume failure",
@@ -6937,6 +6976,15 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// cache_read (the three are disjoint subsets that sum to the full prompt,
 			// per Anthropic's usage semantics), which already includes everything
 			// the model will see on the next inference call.
+			// Local patch 0005: remember the exact prompt size this finished
+			// turn reported. The next user message compares it with
+			// session_rotate_tokens and starts a fresh session when it is over
+			// the threshold. Recording happens whether or not auto-compress is
+			// enabled.
+			if u, has := replyFooterContextUsage(state.agentSession); has && u != nil && u.UsedTokens > 0 {
+				session.SetLastContextTokens(u.UsedTokens)
+			}
+
 			if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
 				// Resolve the exact prompt size, and record WHY it was
 				// unavailable when it was. "The agent reported a small prompt"
@@ -17590,7 +17638,9 @@ func (e *Engine) handleRelay(ctx context.Context, fromProject, sourceSessionKey,
 	// Use the engine context (not the relay timeout context) so that the
 	// agent process is not killed when the relay deadline fires. The relay
 	// timeout only controls how long we *wait* for the response.
-	agentSession, err := agent.StartSession(e.ctx, session.GetAgentSessionID())
+	// Local patch 0005: carry this session's model/effort overrides forward.
+	relayCtx := WithSessionStartOverrides(e.ctx, SessionStartOverrides{Model: session.GetModelOverride(), Effort: session.GetEffortOverride()})
+	agentSession, err := agent.StartSession(relayCtx, session.GetAgentSessionID())
 	if err != nil {
 		// Resume failed — fall back to a fresh session so the relay is not
 		// permanently broken by a corrupted/stale session ID.
@@ -17599,7 +17649,7 @@ func (e *Engine) handleRelay(ctx context.Context, fromProject, sourceSessionKey,
 				"relay_key", relaySessionKey, "error", err)
 			session.SetAgentSessionID("", agent.Name())
 			sessions.Save()
-			agentSession, err = agent.StartSession(e.ctx, "")
+			agentSession, err = agent.StartSession(relayCtx, "")
 		}
 		if err != nil {
 			return "", fmt.Errorf("start relay session: %w", err)

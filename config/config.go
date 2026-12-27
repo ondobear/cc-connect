@@ -545,6 +545,10 @@ type ProjectConfig struct {
 	// the current session has been inactive for the specified number of minutes.
 	// 0 or nil disables the behavior.
 	ResetOnIdleMins *int `toml:"reset_on_idle_mins,omitempty"`
+	// SessionRotateTokens (local patch 0005) starts a fresh session at the next
+	// user message when the last finished turn's prompt reached this many
+	// tokens. 0 or nil disables the behavior.
+	SessionRotateTokens *int `toml:"session_rotate_tokens,omitempty"`
 	// AgentSessionIdleTimeoutMins 在指定分钟数后关闭空闲的 live agent 进程，
 	// 同时保留已保存的 session ID，便于下一条消息继续恢复。0 或 nil 表示禁用。
 	AgentSessionIdleTimeoutMins *int `toml:"agent_session_idle_timeout_mins,omitempty"`

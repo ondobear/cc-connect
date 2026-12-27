@@ -58,6 +58,17 @@ type Session struct {
 	// sessions cannot permanently occupy the active slot.
 	ExplicitActivatedAt time.Time `json:"explicit_activated_at,omitempty"`
 
+	// Local patch 0005: per-session model/effort overrides. Empty means the
+	// project/agent default. Set by the 〔model/effort〕 marker at the start of
+	// a message; they are passed to the agent only when this session starts,
+	// so one session's choice never changes another session or the project.
+	ModelOverride  string `json:"model_override,omitempty"`
+	EffortOverride string `json:"effort_override,omitempty"`
+	// LastContextTokens is the prompt size reported by the agent on the last
+	// finished turn. Used by session_rotate_tokens to start a fresh session at
+	// the next user message once the context has grown past the threshold.
+	LastContextTokens int `json:"last_context_tokens,omitempty"`
+
 	mu        sync.Mutex `json:"-"`
 	busy      bool       `json:"-"`
 	busySince time.Time  `json:"-"` // custom 2026-09-12: when the busy lock was acquired (stale-lock self-heal)
@@ -234,6 +245,7 @@ func (s *Session) SetAgentInfo(agentSessionID, agentType, name string) {
 	defer s.mu.Unlock()
 	if s.AgentSessionID != agentSessionID {
 		s.recordPastAgentSessionID()
+		s.LastContextTokens = 0
 	}
 	if s.AgentType != "" && s.AgentType != agentType {
 		s.HistoryBootstrappedAgentType = ""
@@ -332,6 +344,44 @@ func (s *Session) GetActiveProvider() string {
 	return s.ActiveProvider
 }
 
+// GetModelOverride returns the session's per-session model override (patch 0005).
+func (s *Session) GetModelOverride() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ModelOverride
+}
+
+// GetEffortOverride returns the session's per-session reasoning effort override.
+func (s *Session) GetEffortOverride() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.EffortOverride
+}
+
+// SetModelOverride stores the per-session model/effort override (patch 0005).
+// Callers pass the already-normalized values; empty strings clear a field.
+func (s *Session) SetModelOverride(model, effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ModelOverride = model
+	s.EffortOverride = effort
+}
+
+// SetLastContextTokens records the prompt size reported on the last finished
+// turn. It feeds session_rotate_tokens rotation at the next user message.
+func (s *Session) SetLastContextTokens(tokens int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LastContextTokens = tokens
+}
+
+// GetLastContextTokens returns the last recorded prompt size in tokens.
+func (s *Session) GetLastContextTokens() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastContextTokens
+}
+
 // SetAgentSessionID atomically sets the agent session ID and agent type.
 // The ContinueSession sentinel is never persisted — it is only used transiently
 // when starting an agent (see engine); storing it on disk breaks resume (#255).
@@ -345,6 +395,7 @@ func (s *Session) SetAgentSessionID(id, agentType string) {
 	defer s.mu.Unlock()
 	if s.AgentSessionID != id {
 		s.recordPastAgentSessionID()
+		s.LastContextTokens = 0
 	}
 	if s.AgentType != "" && s.AgentType != agentType {
 		s.HistoryBootstrappedAgentType = ""
@@ -366,6 +417,7 @@ func (s *Session) CompareAndSetAgentSessionID(id, agentType string) bool {
 	if s.AgentSessionID != "" && s.AgentSessionID != ContinueSession {
 		return false
 	}
+	s.LastContextTokens = 0
 	if s.AgentType != "" && s.AgentType != agentType {
 		s.HistoryBootstrappedAgentType = ""
 		s.HistoryBootstrapPending = true
@@ -870,6 +922,7 @@ func (sm *SessionManager) saveLocked() {
 		if agentSID == ContinueSession {
 			agentSID = ""
 			s.AgentSessionID = ""
+			s.LastContextTokens = 0
 		}
 		snapSessions[id] = &Session{
 			ID:                           s.ID,
@@ -887,6 +940,10 @@ func (sm *SessionManager) saveLocked() {
 			// restart; otherwise a /switch followed by a crash would lose the
 			// exemption and the next message after restart would be rotated.
 			ExplicitActivatedAt: s.ExplicitActivatedAt,
+			// Local patch 0006: save the rotation and override fields from 0005.
+			LastContextTokens: s.LastContextTokens,
+			ModelOverride:     s.ModelOverride,
+			EffortOverride:    s.EffortOverride,
 		}
 		s.mu.Unlock()
 	}
@@ -1012,6 +1069,7 @@ func (sm *SessionManager) InvalidateForAgent(agentType string) {
 			)
 			s.recordPastAgentSessionID()
 			s.AgentSessionID = ""
+			s.LastContextTokens = 0
 			s.AgentType = agentType
 			s.HistoryBootstrappedAgentType = ""
 			s.HistoryBootstrapPending = true

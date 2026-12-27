@@ -958,6 +958,44 @@ func TestCUJ_E5_TimerDisappearsAfterFiring(t *testing.T) {
 // (history not saved on user msg) only manifested across a restart.
 // ===========================================================================
 
+type legacyRotationAgent struct{ *cujAgent }
+
+func (a *legacyRotationAgent) StoredContextUsage(id string) *ContextUsage {
+	if id == "cuj-agent-session" {
+		return &ContextUsage{UsedTokens: 228891}
+	}
+	return nil
+}
+
+// B12 regression: a pre-upgrade snapshot contains an agent ID but no
+// usage. The first user message after restart should already get a fresh
+// session and one answer, without resending the old request.
+func TestCUJ_B12_SessionRotateOnContextAfterLegacyRestart(t *testing.T) {
+	env := newCUJEnv(t)
+	for i, prompt := range []string{"start lookup", "more details"} {
+		key := env.userSends("legacy", prompt)
+		env.waitFor("answer before restart", 3*time.Second, func() bool {
+			return len(env.plat.getSent()) == i+1 && !env.activeSession(key).Busy()
+		})
+	}
+	if err := env.engine.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	p := &stubPlatformEngine{n: "test"}
+	a := &legacyRotationAgent{&cujAgent{}}
+	e := NewEngine("test", a, []Platform{p}, filepath.Join(env.tempDir, "sessions.json"), LangEnglish)
+	defer e.Stop()
+	e.SetSessionRotateTokens(150000)
+	e.ReceiveMessage(p, &Message{
+		SessionKey: "test:legacy", Platform: p.Name(), UserID: "legacy",
+		Content: "new question", MessageID: "after-restart", ReplyCtx: "ctx",
+	})
+	sent := waitForPlatformSend(p, 2, 3*time.Second)
+	if len(sent) != 2 || !strings.Contains(sent[0], "228k") || sent[1] != "ok" {
+		t.Fatalf("expected a rotation notice then one answer, got %v", sent)
+	}
+}
+
 func TestCUJ_B12_RestartRestoresEverything(t *testing.T) {
 	dir := t.TempDir()
 	storePath := dir + "/sessions.json"
