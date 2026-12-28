@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // Card 2.0 renders Markdown tables with equal-width columns, and a native
@@ -67,11 +69,111 @@ type cardTableColumn struct {
 	widest int     // widest cell or header
 }
 
+type cardSection struct {
+	title string
+	body  string
+}
+
+var cardDetailMarker = regexp.MustCompile(`(?m)^[ \t]*<!--[ \t]*(/?)cc-connect:details(?:[ \t]+title=["']([^"'\r\n]*)["'])?[ \t]*-->[ \t]*\r?$`)
+
+func splitCardSections(text string) []cardSection {
+	if !strings.Contains(text, "cc-connect:details") {
+		return nil
+	}
+	protected, blocks := protectFencedCodeBlocks(text)
+	matches := cardDetailMarker.FindAllStringSubmatchIndex(protected, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	sections := make([]cardSection, 0, len(matches)+1)
+	start, title := 0, ""
+	appendSection := func(end int, heading string) {
+		body := strings.Trim(protected[start:end], "\r\n")
+		if strings.TrimSpace(body) != "" {
+			sections = append(sections, cardSection{heading, restoreFencedCodeBlocks(body, blocks)})
+		}
+	}
+	for _, match := range matches {
+		if match[2] != match[3] {
+			appendSection(match[0], title)
+			title = ""
+		} else {
+			appendSection(match[0], "")
+			title = ""
+			if match[4] >= 0 {
+				title = strings.TrimSpace(protected[match[4]:match[5]])
+			}
+			if title == "" {
+				title = core.NewI18n(core.DetectLanguage(text)).T(core.MsgCardDetails)
+			}
+		}
+		start = match[1]
+	}
+	appendSection(len(protected), "")
+	return sections
+}
+
+func stripCardDetailMarkers(text string) string {
+	sections := splitCardSections(text)
+	if sections == nil {
+		return text
+	}
+	var lines []string
+	for _, section := range sections {
+		if section.title != "" {
+			lines = append(lines, section.title)
+		}
+		lines = append(lines, section.body)
+	}
+	return strings.Join(lines, "\n\n")
+}
+
+func cardPreviewText(text string) string {
+	if !strings.Contains(text, "<!--") {
+		return text
+	}
+	protected, blocks := protectFencedCodeBlocks(text)
+	if marker := cardDetailMarker.FindStringIndex(protected); marker != nil {
+		protected = protected[:marker[0]]
+	} else {
+		protected = trimPendingDetailMarker(protected)
+	}
+	return restoreFencedCodeBlocks(protected, blocks)
+}
+
+func trimPendingDetailMarker(text string) string {
+	start := strings.LastIndex(text, "<!--")
+	if start < 0 || strings.Contains(text[start:], "-->") {
+		return text
+	}
+	partial := strings.TrimPrefix(strings.TrimSpace(text[start+4:]), "/")
+	if strings.HasPrefix(partial, "cc-connect:details") || strings.HasPrefix("cc-connect:details", partial) {
+		return text[:start]
+	}
+	return text
+}
+
 // buildCardBodyElements returns the body elements for a reply card: Markdown
 // text as markdown elements and each Markdown table as weighted rows or a
 // native table. When the rows would exceed the component budget, the content
 // stays one markdown element with Markdown tables.
 func buildCardBodyElements(content string) []map[string]any {
+	if sections := splitCardSections(content); sections != nil {
+		if len(sections) == 0 || sections[0].title != "" || len(sections)*2 > cardTableMaxComponents {
+			return []map[string]any{{"tag": "markdown", "content": sanitizeCardMarkdownForCard(content)}}
+		}
+		elements := make([]map[string]any, 0, len(sections))
+		remaining := feishuCardTableLimit
+		for _, section := range sections {
+			section.body, remaining = sanitizeCardMarkdownTables(section.body, remaining)
+			element := map[string]any{"tag": "markdown", "content": section.body}
+			if section.title != "" {
+				element = buildRichPanel(section.title, []map[string]any{element})
+			}
+			elements = append(elements, element)
+		}
+		return elements
+	}
 	plain := []map[string]any{{"tag": "markdown", "content": content}}
 	matches := findMarkdownTablesOutsideCodeBlocks(content)
 	if len(matches) == 0 {

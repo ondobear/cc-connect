@@ -4030,31 +4030,40 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
 	}
 
+	if isCardJSON(content) && strings.Contains(content, `"element_id":"`+richCardMainTextElementID+`"`) && json.Valid([]byte(content)) {
+		return p.sendReplyContent(ctx, rc, larkim.MsgTypeInteractive, content, "")
+	}
 	content = p.resolveMentionsInContent(ctx, rc.chatID, content)
 	msgType, msgBody := buildReplyContent(content)
-
-	if !p.shouldUseThreadOrReplyAPI(rc) {
-		return p.sendNewMessageToChat(ctx, rc, msgType, msgBody)
-	}
-	return p.replyMessage(ctx, rc, msgType, msgBody)
+	return p.sendReplyContent(ctx, rc, msgType, msgBody, content)
 }
 
 // Send sends a message. When the original message ID is available, the message
 // is sent as a reply (quoting the original) so the conversation stays threaded.
 // Falls back to creating a standalone message when no message ID exists.
 func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
-	rc, ok := rctx.(replyContext)
-	if !ok {
-		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
-	}
+	return p.Reply(ctx, rctx, content)
+}
 
-	if p.shouldUseThreadOrReplyAPI(rc) {
-		return p.Reply(ctx, rctx, content)
+func (p *Platform) sendReplyContent(ctx context.Context, rc replyContext, msgType, body, original string) error {
+	send := func(kind, data string) error {
+		if p.shouldUseThreadOrReplyAPI(rc) {
+			return p.replyMessage(ctx, rc, kind, data)
+		}
+		return p.sendNewMessageToChat(ctx, rc, kind, data)
 	}
-
-	content = p.resolveMentionsInContent(ctx, rc.chatID, content)
-	msgType, msgBody := buildReplyContent(content)
-	return p.sendNewMessageToChat(ctx, rc, msgType, msgBody)
+	err := send(msgType, body)
+	var rejection *feishuCardAPIError
+	if msgType != larkim.MsgTypeInteractive || !errors.As(err, &rejection) || !isCardContentRejection(rejection.Code) {
+		return err
+	}
+	if original == "" {
+		original = richReplyBodyText(body)
+	}
+	if strings.TrimSpace(original) == "" {
+		return err
+	}
+	return send(larkim.MsgTypeText, plainReplyJSON(original))
 }
 
 // SendWithStatusFooter implements core.StatusFooterSender: send a reply with
@@ -4079,10 +4088,7 @@ func (p *Platform) SendWithStatusFooter(ctx context.Context, rctx any, content, 
 	processedBody := sanitizeMarkdownURLs(preprocessFeishuMarkdown(content))
 	processedFooter := sanitizeMarkdownURLs(preprocessFeishuMarkdown(footer))
 	cardJSON := buildCardJSONWithStatusFooter(processedBody, processedFooter)
-	if p.shouldUseThreadOrReplyAPI(rc) {
-		return p.replyMessage(ctx, rc, larkim.MsgTypeInteractive, cardJSON)
-	}
-	return p.sendNewMessageToChat(ctx, rc, larkim.MsgTypeInteractive, cardJSON)
+	return p.sendReplyContent(ctx, rc, larkim.MsgTypeInteractive, cardJSON, content+"\n\n"+footer)
 }
 
 func (p *Platform) SendImage(ctx context.Context, rctx any, img core.ImageAttachment) error {
@@ -4285,6 +4291,33 @@ func detectMimeType(data []byte) string {
 	return "image/png"
 }
 
+func plainReplyJSON(content string) string {
+	encoded, _ := json.Marshal(map[string]string{"text": stripCardDetailMarkers(content)})
+	return string(encoded)
+}
+
+func richReplyBodyText(card string) string {
+	var reply struct {
+		Body struct {
+			Elements []json.RawMessage `json:"elements"`
+		} `json:"body"`
+	}
+	if json.Unmarshal([]byte(card), &reply) != nil {
+		return ""
+	}
+	for index, raw := range reply.Body.Elements {
+		var element struct {
+			ID string `json:"element_id"`
+		}
+		if json.Unmarshal(raw, &element) == nil && element.ID == richCardMainTextElementID {
+			var lines []string
+			extractCardElements(reply.Body.Elements[index:], &lines)
+			return strings.Join(lines, "\n")
+		}
+	}
+	return ""
+}
+
 func buildReplyContent(content string) (msgType string, body string) {
 	// Feishu does not generate mention events for <at> tags in card/post
 	// messages sent by bots. Force MsgTypeText when a real mention is present
@@ -4293,9 +4326,8 @@ func buildReplyContent(content string) (msgType string, body string) {
 	// instead of a bare "@" avoids false positives on email addresses, URLs,
 	// and escaped characters.
 	hasMention := strings.Contains(content, `<at user_id=`) || strings.Contains(content, `<at id=`)
-	if !containsMarkdown(content) || hasMention {
-		b, _ := json.Marshal(map[string]string{"text": content})
-		return larkim.MsgTypeText, string(b)
+	if hasMention || (!containsMarkdown(content) && !cardDetailMarker.MatchString(content)) {
+		return larkim.MsgTypeText, plainReplyJSON(content)
 	}
 	// Card 2.0 lays out ordinary Markdown tables as rows or native table
 	// components. Post md does not render overflow tables reliably.
@@ -4968,6 +5000,9 @@ func (p *Platform) replyMessage(ctx context.Context, rc replyContext, msgType, c
 				if resp.Code == 2200 {
 					return fmt.Errorf("%s: reply failed code=%d msg=%s: %w", p.tag(), resp.Code, resp.Msg, core.ErrMaybeDelivered)
 				}
+				if msgType == larkim.MsgTypeInteractive && isCardContentRejection(resp.Code) {
+					return classifyFeishuCardAPIError("reply", resp.Code, resp.Msg)
+				}
 				return fmt.Errorf("%s: reply failed code=%d msg=%s", p.tag(), resp.Code, resp.Msg)
 			}
 			return nil
@@ -5005,6 +5040,9 @@ func (p *Platform) createMessage(ctx context.Context, chatID, receiveIDType, msg
 				return fmt.Errorf("%s: %s api call: %w", p.tag(), op, err)
 			}
 			if !resp.Success() {
+				if msgType == larkim.MsgTypeInteractive && isCardContentRejection(resp.Code) {
+					return classifyFeishuCardAPIError(op, resp.Code, resp.Msg)
+				}
 				return fmt.Errorf("%s: %s failed code=%d msg=%s", p.tag(), op, resp.Code, resp.Msg)
 			}
 			return nil
@@ -6099,7 +6137,7 @@ func (p *Platform) StreamRichCardText(ctx context.Context, previewHandle any, fu
 	apiPath := fmt.Sprintf("/open-apis/cardkit/v1/cards/%s/elements/%s/content",
 		h.cardID, richCardMainTextElementID)
 	body := map[string]any{
-		"content":  fullText,
+		"content":  cardPreviewText(fullText),
 		"sequence": h.sequence,
 	}
 
@@ -6702,6 +6740,10 @@ func (e *feishuCardAPIError) Is(target error) bool {
 	default:
 		return false
 	}
+}
+
+func isCardContentRejection(code int) bool {
+	return code == 230099 || code == 230001
 }
 
 var feishuCardSubCodePattern = regexp.MustCompile(`ErrCode:\s*(\d+)`)
@@ -7871,6 +7913,7 @@ func restoreFencedCodeBlocks(text string, blocks []string) string {
 
 func optimizeFeishuCardMarkdown(text string) string {
 	protected, blocks := protectFencedCodeBlocks(text)
+	protected = trimPendingDetailMarker(protected)
 	if regexp.MustCompile(`(?m)^#{1,3} `).MatchString(protected) {
 		protected = regexp.MustCompile(`(?m)^#{2,6} (.+)$`).ReplaceAllString(protected, "##### $1")
 		protected = regexp.MustCompile(`(?m)^# (.+)$`).ReplaceAllString(protected, "#### $1")
@@ -7889,7 +7932,7 @@ func sanitizeCardMarkdownSegmentsForCard(texts []string) []string {
 	out := make([]string, len(texts))
 	remainingBudget := feishuCardTableLimit
 	for i, text := range texts {
-		prepared := prepareCardMarkdown(text)
+		prepared := stripCardDetailMarkers(prepareCardMarkdown(text))
 		prepared, remainingBudget = sanitizeCardMarkdownTables(prepared, remainingBudget)
 		out[i] = prepared
 	}
@@ -7975,8 +8018,9 @@ func buildCardJSONWithStatus(content string, status core.CardStatus) string {
 		"body": map[string]any{
 			"elements": []map[string]any{
 				{
-					"tag":     "markdown",
-					"content": content,
+					"tag":        "markdown",
+					"element_id": richCardMainTextElementID,
+					"content":    content,
 				},
 			},
 		},
@@ -8154,10 +8198,19 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 		panelMaps = append(panelMaps, buildRichPanel("Reasoning", richPanelElements(nil, "Thinking...")))
 	}
 
-	markdownMap := map[string]any{
-		"tag":        "markdown",
-		"element_id": richCardMainTextElementID, // required for cardkit-v1 streaming text update
-		"content":    sanitizeCardMarkdownForCard(markdown),
+	if streaming {
+		markdown = cardPreviewText(markdown)
+	}
+	if !streaming && cardDetailMarker.MatchString(markdown) {
+		answer := buildCardBodyElements(prepareCardMarkdown(markdown))
+		answer[0]["element_id"] = richCardMainTextElementID
+		panelMaps = append(panelMaps, answer...)
+	} else {
+		panelMaps = append(panelMaps, map[string]any{
+			"tag":        "markdown",
+			"element_id": richCardMainTextElementID,
+			"content":    sanitizeCardMarkdownForCard(markdown),
+		})
 	}
 
 	// Footer: engine pre-composes a multi-line statusFooter (lines separated by \n).
@@ -8179,13 +8232,7 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 		}
 	}
 
-	var elements []map[string]any
-	if len(panelMaps) > 0 {
-		elements = append(elements, panelMaps...)
-		elements = append(elements, markdownMap)
-	} else {
-		elements = append(elements, markdownMap)
-	}
+	elements := panelMaps
 	if len(footerElements) > 0 {
 		// Insert a horizontal separator between body and footer so the boundary is clear.
 		elements = append(elements, map[string]any{"tag": "hr"})
@@ -8290,7 +8337,7 @@ func compactRichFallbackMarkdown(steps []core.ToolStep) string {
 }
 
 func splitMarkdownByTables(md string, maxTables int) []string {
-	if maxTables <= 0 {
+	if maxTables <= 0 || cardDetailMarker.MatchString(md) {
 		return []string{md}
 	}
 	matches := findMarkdownTablesOutsideCodeBlocks(md)

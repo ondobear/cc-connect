@@ -271,6 +271,7 @@ const (
 	MsgListTitle                 MsgKey = "list_title"
 	MsgListTitlePaged            MsgKey = "list_title_paged"
 	MsgListEmpty                 MsgKey = "list_empty"
+	MsgCardDetails               MsgKey = "card_details"
 	MsgListMore                  MsgKey = "list_more"
 	MsgListPageHint              MsgKey = "list_page_hint"
 	MsgListSwitchHint            MsgKey = "list_switch_hint"
@@ -1584,6 +1585,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "未找到此項目的會話。",
 		LangJapanese:           "このプロジェクトのセッションが見つかりません。",
 		LangSpanish:            "No se encontraron sesiones para este proyecto.",
+	},
+	MsgCardDetails: {
+		LangEnglish:            "Details",
+		LangChinese:            "查看依据",
+		LangTraditionalChinese: "查看依據",
+		LangJapanese:           "詳細を表示",
+		LangSpanish:            "Ver detalles",
 	},
 	MsgListMore: {
 		LangEnglish:            "\n... and %d more\n",
