@@ -583,6 +583,13 @@ const (
 	MsgPermissionExpired  MsgKey = "permission_expired"
 	MsgTurnStillRunning   MsgKey = "turn_still_running"
 	MsgTurnActivity       MsgKey = "turn_activity"
+	MsgPreviewAnalyze     MsgKey = "preview_analyze"
+	MsgPreviewRead        MsgKey = "preview_read"
+	MsgPreviewReview      MsgKey = "preview_review"
+	MsgPreviewSources     MsgKey = "preview_sources"
+	MsgPreviewInputs      MsgKey = "preview_inputs"
+	MsgPreviewSteps       MsgKey = "preview_steps"
+	MsgPreviewFailed      MsgKey = "preview_failed"
 
 	// Agent-emitted notices. Agents render these through LocalizedMessage so a
 	// notice written by the agent layer still follows the operator's language.
@@ -3466,6 +3473,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 仍在處理 · 已執行 %d 分鐘",
 		LangJapanese:           "⏳ 処理中 · %d 分経過",
 		LangSpanish:            "⏳ En curso · %d min transcurridos",
+	},
+	MsgPreviewAnalyze: {
+		LangEnglish: "Analyzing the question", LangChinese: "正在分析问题", LangTraditionalChinese: "正在分析問題",
+		LangJapanese: "質問を分析中", LangSpanish: "Analizando la pregunta",
+	},
+	MsgPreviewRead: {
+		LangEnglish: "Processing", LangChinese: "正在处理", LangTraditionalChinese: "正在處理",
+		LangJapanese: "処理中", LangSpanish: "Procesando",
+	},
+	MsgPreviewReview: {
+		LangEnglish: "Reviewing results", LangChinese: "正在整理结果", LangTraditionalChinese: "正在整理結果",
+		LangJapanese: "結果を整理中", LangSpanish: "Revisando los resultados",
+	},
+	MsgPreviewSources: {
+		LangEnglish: "Checking sources", LangChinese: "正在查询数据源", LangTraditionalChinese: "正在查詢資料來源",
+		LangJapanese: "データソースを照会中", LangSpanish: "Consultando fuentes",
+	},
+	MsgPreviewInputs: {
+		LangEnglish: "Loading reconciliation inputs", LangChinese: "正在读取核对文件", LangTraditionalChinese: "正在讀取核對檔案",
+		LangJapanese: "照合用ファイルを読込中", LangSpanish: "Leyendo archivos de conciliación",
+	},
+	MsgPreviewSteps: {
+		LangEnglish: "Task steps", LangChinese: "任务步骤", LangTraditionalChinese: "任務步驟",
+		LangJapanese: "タスクの手順", LangSpanish: "Pasos de la tarea",
+	},
+	MsgPreviewFailed: {
+		LangEnglish: "Request interrupted", LangChinese: "本次回答中断", LangTraditionalChinese: "本次回答中斷",
+		LangJapanese: "応答が中断されました", LangSpanish: "Respuesta interrumpida",
 	},
 	MsgTurnActivity: {
 		LangEnglish:            "Since last update: %d tool calls, %d results received.",

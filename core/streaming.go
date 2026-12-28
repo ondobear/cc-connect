@@ -254,6 +254,24 @@ func (sp *streamPreview) flushLocked(text string) {
 	if sp.transform != nil {
 		text = sp.transform(text)
 	}
+	sp.sendPreviewLocked(sp.ctx, text)
+}
+
+func (sp *streamPreview) showWorkPreview(card string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.degraded || sp.fullText != "" || card == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(sp.ctx, 3*time.Second)
+	defer cancel()
+	sp.sendPreviewLocked(ctx, card)
+	sp.lastSentText = ""
+	sp.lastSentAt = time.Time{}
+	return sp.previewMsgID != nil && !sp.degraded
+}
+
+func (sp *streamPreview) sendPreviewLocked(ctx context.Context, text string) {
 	if text == sp.lastSentText || text == "" {
 		return
 	}
@@ -269,7 +287,7 @@ func (sp *streamPreview) flushLocked(text string) {
 		// First preview: try to send a new preview message
 		if starter, ok := sp.platform.(PreviewStarter); ok {
 			slog.Debug("stream preview: sending first preview via SendPreviewStart", "text_len", len(text))
-			handle, err := starter.SendPreviewStart(sp.ctx, sp.replyCtx, text)
+			handle, err := starter.SendPreviewStart(ctx, sp.replyCtx, text)
 			if err != nil {
 				slog.Debug("stream preview: start failed, degrading", "error", err)
 				sp.degraded = true
@@ -277,7 +295,7 @@ func (sp *streamPreview) flushLocked(text string) {
 			}
 			sp.previewMsgID = handle
 		} else {
-			if err := sp.platform.Send(sp.ctx, sp.replyCtx, text); err != nil {
+			if err := sp.platform.Send(ctx, sp.replyCtx, text); err != nil {
 				slog.Debug("stream preview: initial send failed", "error", err)
 				sp.degraded = true
 				return
@@ -292,7 +310,7 @@ func (sp *streamPreview) flushLocked(text string) {
 
 	// Update existing preview message
 	slog.Debug("stream preview: updating via UpdateMessage", "text_len", len(text))
-	if err := updater.UpdateMessage(sp.ctx, sp.previewMsgID, text); err != nil {
+	if err := updater.UpdateMessage(ctx, sp.previewMsgID, text); err != nil {
 		slog.Debug("stream preview: update failed, degrading", "error", err)
 		sp.degraded = true
 		return
@@ -311,6 +329,16 @@ func (sp *streamPreview) freeze() {
 	defer sp.mu.Unlock()
 
 	sp.cancelTimerLocked()
+	if sp.fullText == "" && sp.previewMsgID != nil {
+		if cleaner, ok := sp.platform.(PreviewCleaner); ok {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(sp.ctx), 5*time.Second)
+			defer cancel()
+			if err := cleaner.DeletePreviewMessage(ctx, sp.previewMsgID); err != nil {
+				slog.Warn("work preview cleanup failed", "error", err)
+			}
+		}
+		sp.previewMsgID = nil
+	}
 
 	if sp.previewMsgID != nil && !sp.degraded {
 		if updater, ok := sp.platform.(MessageUpdater); ok {

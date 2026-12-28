@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +207,7 @@ type appServerSession struct {
 	readDone  chan struct{} // drain stdout before cmd.Wait closes its pipe
 
 	stateMu      sync.Mutex
+	workTails    map[string]string
 	pendingMsgs  []string
 	finalItem    string
 	streamed     bool
@@ -273,7 +276,6 @@ func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []stri
 		cancel:                  cancel,
 		pending:                 make(map[int64]chan rpcResponseEnvelope),
 		pendingApprovals:        make(map[string]chan core.PermissionResult),
-		preambleSent:            resumeID != "" && resumeID != core.ContinueSession,
 	}
 	s.alive.Store(true)
 
@@ -1337,9 +1339,32 @@ func (s *appServerSession) handleResponse(resp rpcResponseEnvelope) {
 
 func (s *appServerSession) beginTurnLocked(id string) {
 	s.currentTurn = id
+	s.workTails = nil
 	s.pendingMsgs = s.pendingMsgs[:0]
 	s.finalItem, s.finalText, s.streamed = "", "", false
 	s.lastUsage = codexTokenUsage{}
+}
+
+const workPrefix = "::cc-progress::"
+
+var workCounter = regexp.MustCompile(`(?m)^` + workPrefix + `(inputs|sources) ([0-9]{1,9})/([1-9][0-9]{0,8})\r?$`)
+
+func (s *appServerSession) workLines(itemID, delta string) string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if tail := s.workTails[itemID]; tail != "" {
+		delta = tail + delta
+		delete(s.workTails, itemID)
+	}
+	start := strings.LastIndexByte(delta, '\n') + 1
+	tail := delta[start:]
+	if len(tail) > 0 && len(tail) < 48 && (strings.HasPrefix(workPrefix, tail) || strings.HasPrefix(tail, workPrefix)) {
+		if s.workTails == nil {
+			s.workTails = make(map[string]string)
+		}
+		s.workTails[itemID] = strings.Clone(tail)
+	}
+	return delta[:start]
 }
 
 func (s *appServerSession) handleNotification(method string, paramsRaw json.RawMessage) {
@@ -1351,6 +1376,41 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 			s.beginTurnLocked(notif.Turn.ID)
 			s.stateMu.Unlock()
 			s.storeContextUsage(nil)
+		}
+
+	case "turn/plan/updated":
+		var update struct {
+			ThreadID, TurnID string
+			Plan             []struct{ Status string }
+		}
+		if json.Unmarshal(paramsRaw, &update) != nil || !s.acceptsTurnNotification(method, update.ThreadID, update.TurnID) {
+			return
+		}
+		work := &core.WorkProgress{Label: core.MsgPreviewSteps, Total: len(update.Plan)}
+		for _, step := range update.Plan {
+			if step.Status == "completed" {
+				work.Done++
+			}
+		}
+		s.emit(core.Event{Type: core.EventWorkProgress, Progress: work})
+
+	case "item/commandExecution/outputDelta":
+		var part struct{ ThreadID, TurnID, ItemID, Delta string }
+		if json.Unmarshal(paramsRaw, &part) != nil || part.ItemID == "" || !s.acceptsTurnNotification(method, part.ThreadID, part.TurnID) {
+			return
+		}
+		lines := s.workLines(part.ItemID, part.Delta)
+		if !strings.Contains(lines, workPrefix) {
+			return
+		}
+		for _, match := range workCounter.FindAllStringSubmatch(lines, -1) {
+			work := &core.WorkProgress{ItemID: part.ItemID, Label: core.MsgPreviewInputs}
+			if match[1] == "sources" {
+				work.Label = core.MsgPreviewSources
+			}
+			work.Done, _ = strconv.Atoi(match[2])
+			work.Total, _ = strconv.Atoi(match[3])
+			s.emit(core.Event{Type: core.EventWorkProgress, Progress: work})
 		}
 
 	case "item/agentMessage/delta":
@@ -1564,8 +1624,13 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 			exitCodePtr = &exitCode
 		}
 		success := appServerToolSuccess(status, exitCodePtr)
+		itemID, _ := item["id"].(string)
+		s.stateMu.Lock()
+		delete(s.workTails, itemID)
+		s.stateMu.Unlock()
 		s.emit(core.Event{
 			Type:         core.EventToolResult,
+			Progress:     &core.WorkProgress{ItemID: itemID},
 			ToolName:     "Bash",
 			ToolInput:    command,
 			ToolResult:   truncate(strings.TrimSpace(output), 500),

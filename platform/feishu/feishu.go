@@ -4374,6 +4374,9 @@ var markdownIndicators = []string{
 }
 
 func containsMarkdown(s string) bool {
+	if strings.HasPrefix(s, "## ") {
+		return true
+	}
 	for _, ind := range markdownIndicators {
 		if strings.Contains(s, ind) {
 			return true
@@ -5519,50 +5522,14 @@ type feishuPreviewHandle struct {
 // Uses schema 2.0 which supports code blocks, tables, and inline formatting.
 // Card font is inherently smaller than Post/Text — this is a Feishu platform limitation.
 func buildCardJSON(content string) string {
-	content = prepareCardMarkdown(content)
-	return marshalReplyCard(buildCardBodyElements(content), func(body []map[string]any) []map[string]any {
-		return body
-	}, content)
-}
-
-// marshalReplyCard builds a full-width reply card from the body elements and
-// what follows them. If drawing the tables as rows makes the card too large,
-// the body falls back to one markdown element with native tables.
-func marshalReplyCard(body []map[string]any, withTail func([]map[string]any) []map[string]any, content string) string {
-	marshal := func(body []map[string]any) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"schema": "2.0",
-			"config": map[string]any{"width_mode": "fill"},
-			"body":   map[string]any{"elements": withTail(body)},
-		})
-		return b
-	}
-	b := marshal(body)
-	transformed := len(body) != 1 || body[0]["tag"] != "markdown"
-	if len(b) > maxRichCardJSONBytes && transformed {
-		b = marshal([]map[string]any{{"tag": "markdown", "content": sanitizeCardMarkdownForCard(content)}})
-	}
-	return string(b)
+	return answerCardJSON(content, "")
 }
 
 // buildCardJSONWithStatusFooter builds an interactive card with a body
 // markdown element followed by a small/dim status-footer markdown element
 // (Lark `text_size: "notation"`). Empty footer falls through to buildCardJSON.
 func buildCardJSONWithStatusFooter(content, footer string) string {
-	if strings.TrimSpace(footer) == "" {
-		return buildCardJSON(content)
-	}
-	content = prepareCardMarkdown(content)
-	footer = sanitizeCardMarkdownForCard(footer)
-	return marshalReplyCard(buildCardBodyElements(content), func(body []map[string]any) []map[string]any {
-		return append(body,
-			map[string]any{"tag": "hr"},
-			map[string]any{
-				"tag":       "markdown",
-				"content":   footer,
-				"text_size": "notation",
-			})
-	}, content)
+	return answerCardJSON(content, footer)
 }
 
 func isZhLikeProgressLang(lang string) bool {
@@ -8379,7 +8346,7 @@ func (p *Platform) SetPreviewStatus(previewHandle any, status core.CardStatus) {
 	lastContent := h.lastContent
 	h.mu.Unlock()
 
-	if lastContent == "" {
+	if lastContent == "" || isCardJSON(lastContent) {
 		return
 	}
 	cardJSON := buildCardJSONWithStatus(lastContent, status)
