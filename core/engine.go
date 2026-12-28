@@ -4488,6 +4488,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.toolOutput == nil {
 		e.i18n.DetectAndSet(msg.Content)
 		session.AddHistory("user", msg.Content)
+		slog.Info("turn accepted", "project", e.name, "session", session.ID, "msg_id", msg.MessageID)
 		sessions.Save()
 	}
 
@@ -6051,6 +6052,12 @@ func (e *Engine) agentErrorReply(err error) (string, string) {
 }
 
 func (e *Engine) processInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, deliveries ...*toolDelivery) {
+	var pendingSendReport func(string)
+	defer func() {
+		if pendingSendReport != nil {
+			pendingSendReport("failed")
+		}
+	}()
 	state.mu.Lock()
 	deliveryLabel := state.deliveryLabel
 	state.mu.Unlock()
@@ -7231,6 +7238,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			replyStart := time.Now()
 			answerSent := false
+			pendingSendReport = func(status string) {
+				slog.Info("turn delivery", "project", e.name, "session", session.ID, "msg_id", msgID,
+					"delivery", status, "send_ms", time.Since(replyStart).Milliseconds())
+			}
 
 			// --- StreamingCard path ---
 			if streamCard != nil && !streamCard.Failed() {
@@ -7399,6 +7410,15 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			if len(deliveries) > 0 && deliveries[0] != nil && hasAnswer && answerSent && !isSilent && normalizedBaseResponse != "" {
 				deliveries[0].recordSent()
 			}
+			switch {
+			case isSilent:
+				pendingSendReport("silent")
+			case answerSent && hasAnswer:
+				pendingSendReport("sent")
+			default:
+				pendingSendReport("unknown")
+			}
+			pendingSendReport = nil
 			if elapsed := time.Since(replyStart); elapsed >= slowPlatformSend {
 				slog.Warn("slow final reply send", "platform", p.Name(), "elapsed", elapsed, "response_len", len(fullResponse))
 			}
@@ -7520,6 +7540,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				segmentStart = 0
 				toolCount = 0
 				turnStart = time.Now()
+				firstAnswer = 0
 				progress = turnProgress{}
 				progressTimer.Reset(turnProgressInterval)
 				firstEventLogged = false
@@ -7572,6 +7593,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				}
 
 				session.AddHistory("user", queued.content)
+				slog.Info("turn accepted", "project", e.name, "session", session.ID, "msg_id", msgID)
 				// Persist queued user message immediately (mirror of the
 				// initial AddHistory("user",...) save above).
 				sessions.Save()
@@ -7871,6 +7893,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		drainEvents(as.Events())
 
 		session.AddHistory("user", queued.content)
+		slog.Info("turn accepted", "project", e.name, "session", session.ID, "msg_id", queued.messageID)
 
 		sendDone := make(chan error, 1)
 		go func() {
