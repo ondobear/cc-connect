@@ -4627,7 +4627,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		sendDone <- err
 	}()
 
-	e.processInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen)
+	e.processInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen, msg.toolOutput)
 	if elapsed := time.Since(sendStart); elapsed >= slowAgentSend {
 		slog.Warn("slow agent send", "elapsed", elapsed, "session", msg.SessionKey, "content_len", len(msg.Content))
 	}
@@ -6050,7 +6050,7 @@ func (e *Engine) agentErrorReply(err error) (string, string) {
 	return fmt.Sprintf(e.i18n.T(MsgError), errMsg), "agent_error"
 }
 
-func (e *Engine) processInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64) {
+func (e *Engine) processInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, deliveries ...*toolDelivery) {
 	state.mu.Lock()
 	deliveryLabel := state.deliveryLabel
 	state.mu.Unlock()
@@ -6066,6 +6066,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	toolCount := 0
 	waitStart := time.Now()
 	firstEventLogged := false
+	var firstAnswer time.Duration
 	var toolSteps []ToolStep
 	var lastRichCardUpdate time.Time
 	var lastRichCardLen int
@@ -6642,6 +6643,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 		case EventText:
 			content := event.Content
+			if firstAnswer == 0 && strings.TrimSpace(content) != "" {
+				firstAnswer = time.Since(turnStart)
+			}
 			if e.display.HideAgentFooter {
 				content = stripAgentFooterLines(content)
 			}
@@ -6958,6 +6962,13 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			} else if fullResponse == "" && len(textParts) > 0 {
 				fullResponse = strings.Join(textParts, "")
 			}
+			if event.FinalText != "" {
+				fullResponse = event.FinalText
+				if e.display.HideAgentFooter {
+					fullResponse = stripAgentFooterLines(fullResponse)
+				}
+			}
+			hasAnswer := strings.TrimSpace(fullResponse) != ""
 			if fullResponse == "" {
 				state.mu.Lock()
 				cancelled := state.turnCancelled
@@ -7193,6 +7204,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				"tools", toolCount,
 				"response_len", len(fullResponse),
 				"turn_duration", turnDuration,
+				"turn_ms", turnDuration.Milliseconds(),
+				"first_answer_ms", firstAnswer.Milliseconds(),
+				"cached_input_tokens", event.CacheReadInputTokens,
 				"input_tokens", event.InputTokens,
 				"output_tokens", event.OutputTokens,
 				"silent", isSilent,
@@ -7216,6 +7230,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.mu.Unlock()
 
 			replyStart := time.Now()
+			answerSent := false
 
 			// --- StreamingCard path ---
 			if streamCard != nil && !streamCard.Failed() {
@@ -7244,6 +7259,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						}
 					}
 				}
+				answerSent = !isSilent
 				if isSilent {
 					slog.Info("silent reply suppressed", "session", session.ID)
 				}
@@ -7329,12 +7345,14 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 								return
 							}
 						}
+						answerSent = strings.TrimSpace(cardResponse) != ""
 					}
 				} else {
 					if err := p.Send(e.ctx, replyCtx, finalCard); err != nil {
 						slog.Error("failed to send rich card reply", "error", err)
 						return
 					}
+					answerSent = strings.TrimSpace(cardResponse) != ""
 				}
 				for _, overflow := range parts[1:] {
 					overflowBody := resolveRichCardMarkdown(overflow, true)
@@ -7355,6 +7373,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						if !sendChunksWithStatusFooter(e.ctx, p, replyCtx, unsent, statusFooter, sendWorkspaceWithError) {
 							return
 						}
+						answerSent = strings.TrimSpace(unsent) != ""
 					}
 				}
 			} else if suppressDuplicate {
@@ -7367,14 +7386,19 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				}
 				slog.Debug("EventResult: suppressed duplicate side-channel text", "response_len", len(fullResponse))
 			} else if sp.finish(fullResponse, statusFooter) {
+				answerSent = true
 				slog.Debug("EventResult: finalized via stream preview", "response_len", len(fullResponse), "footer_len", len(statusFooter))
 			} else {
 				slog.Debug("EventResult: sending via p.Send (preview inactive or failed)", "response_len", len(fullResponse), "footer_len", len(statusFooter))
 				if !sendChunksWithStatusFooter(e.ctx, p, replyCtx, fullResponse, statusFooter, sendWorkspaceWithError) {
 					return
 				}
+				answerSent = true
 			}
 
+			if len(deliveries) > 0 && deliveries[0] != nil && hasAnswer && answerSent && !isSilent && normalizedBaseResponse != "" {
+				deliveries[0].recordSent()
+			}
 			if elapsed := time.Since(replyStart); elapsed >= slowPlatformSend {
 				slog.Warn("slow final reply send", "platform", p.Name(), "elapsed", elapsed, "response_len", len(fullResponse))
 			}

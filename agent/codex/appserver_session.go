@@ -206,6 +206,10 @@ type appServerSession struct {
 
 	stateMu      sync.Mutex
 	pendingMsgs  []string
+	finalItem    string
+	streamed     bool
+	finalText    string
+	lastUsage    codexTokenUsage
 	currentTurn  string
 	turnRevision uint64 // terminal notifications can precede the turn/start response
 	preambleSent bool
@@ -390,7 +394,6 @@ func (s *appServerSession) initialize() error {
 			"experimentalApi": true,
 			"optOutNotificationMethods": []string{
 				"command/exec/outputDelta",
-				"item/agentMessage/delta",
 				"item/plan/delta",
 				"item/fileChange/outputDelta",
 				"item/reasoning/summaryTextDelta",
@@ -655,8 +658,9 @@ func (s *appServerSession) startTurn(threadID string, input []map[string]any, tu
 		s.stateMu.Unlock()
 		return fmt.Errorf("codex app-server connection closed during turn/start: %w", io.EOF)
 	}
-	s.currentTurn = resp.Turn.ID
-	s.pendingMsgs = s.pendingMsgs[:0]
+	if s.currentTurn != resp.Turn.ID {
+		s.beginTurnLocked(resp.Turn.ID)
+	}
 	s.stateMu.Unlock()
 
 	return nil
@@ -1331,16 +1335,37 @@ func (s *appServerSession) handleResponse(resp rpcResponseEnvelope) {
 	}
 }
 
+func (s *appServerSession) beginTurnLocked(id string) {
+	s.currentTurn = id
+	s.pendingMsgs = s.pendingMsgs[:0]
+	s.finalItem, s.finalText, s.streamed = "", "", false
+	s.lastUsage = codexTokenUsage{}
+}
+
 func (s *appServerSession) handleNotification(method string, paramsRaw json.RawMessage) {
 	switch method {
 	case "turn/started":
 		var notif turnNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsThreadNotification(method, notif.ThreadID) {
 			s.stateMu.Lock()
-			s.currentTurn = notif.Turn.ID
-			s.pendingMsgs = s.pendingMsgs[:0]
+			s.beginTurnLocked(notif.Turn.ID)
 			s.stateMu.Unlock()
 			s.storeContextUsage(nil)
+		}
+
+	case "item/agentMessage/delta":
+		var part struct{ ThreadID, TurnID, ItemID, Delta string }
+		if json.Unmarshal(paramsRaw, &part) != nil || part.ItemID == "" || part.Delta == "" || !s.acceptsThreadNotification(method, part.ThreadID) {
+			return
+		}
+		s.stateMu.Lock()
+		stream := s.currentTurn != "" && s.currentTurn == part.TurnID && s.finalItem == part.ItemID
+		if stream {
+			s.streamed = true
+		}
+		s.stateMu.Unlock()
+		if stream {
+			s.emit(core.Event{Type: core.EventText, Content: part.Delta})
 		}
 
 	case "item/started":
@@ -1399,6 +1424,9 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 		var notif appServerThreadTokenUsageNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.TurnID) {
 			s.storeContextUsage(mapAppServerTokenUsage(notif))
+			s.stateMu.Lock()
+			s.lastUsage = notif.TokenUsage.Last
+			s.stateMu.Unlock()
 		}
 
 	case "error":
@@ -1448,7 +1476,15 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 	}
 
 	switch itemType {
-	case "agentMessage", "reasoning", "userMessage", "plan", "hookPrompt", "contextCompaction":
+	case "agentMessage":
+		if item["phase"] == "final_answer" && item["delivery"] != "async" {
+			s.stateMu.Lock()
+			s.finalItem, _ = item["id"].(string)
+			s.streamed = false
+			s.stateMu.Unlock()
+		}
+		return
+	case "reasoning", "userMessage", "plan", "hookPrompt", "contextCompaction":
 		return
 	}
 
@@ -1496,6 +1532,18 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 			return
 		}
 		text, _ := item["text"].(string)
+		s.stateMu.Lock()
+		streamed := s.finalItem != "" && item["id"] == s.finalItem && s.streamed
+		if streamed {
+			s.finalText = text
+		}
+		if item["id"] == s.finalItem {
+			s.finalItem = ""
+		}
+		s.stateMu.Unlock()
+		if streamed {
+			return
+		}
 		if strings.TrimSpace(text) != "" {
 			if item["phase"] == "commentary" {
 				s.emit(core.Event{Type: core.EventThinking, Content: text, PublicProgress: true})
@@ -1803,9 +1851,11 @@ func (s *appServerSession) completeTurn() {
 	}
 	s.currentTurn = ""
 	s.turnRevision++
+	usage, final := s.lastUsage, s.finalText
 	s.stateMu.Unlock()
 	s.flushPendingAsText()
-	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true})
+	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true, FinalText: final,
+		InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CacheReadInputTokens: usage.CachedInputTokens})
 }
 
 func (s *appServerSession) failTurn(err error) bool {

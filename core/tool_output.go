@@ -1,11 +1,14 @@
 package core
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -18,6 +21,8 @@ type toolDelivery struct {
 	SessionKey string `json:"session_key"`
 	SessionID  string `json:"session_id"`
 	ThreadID   string `json:"thread_id"`
+	ReceiptID  string `json:"receipt_id"`
+	receipt    string
 	Name       string `json:"name"`
 	Output     string `json:"output"`
 	started    chan error
@@ -35,6 +40,13 @@ func (server *APIServer) handleToolOutput(writer http.ResponseWriter, request *h
 		http.Error(writer, "invalid tool output", http.StatusBadRequest)
 		return
 	}
+	if delivery.ReceiptID != "" {
+		if _, err := hex.DecodeString(delivery.ReceiptID); err != nil || len(delivery.ReceiptID) != 64 {
+			http.Error(writer, "invalid receipt id", http.StatusBadRequest)
+			return
+		}
+		delivery.receipt = filepath.Join(filepath.Dir(server.socketPath), "tool-receipts", delivery.ReceiptID)
+	}
 	server.mu.RLock()
 	engine := server.engines[delivery.Project]
 	server.mu.RUnlock()
@@ -51,6 +63,13 @@ func (server *APIServer) handleToolOutput(writer http.ResponseWriter, request *h
 	if !locked {
 		http.Error(writer, "busy", http.StatusConflict)
 		return
+	}
+	if delivery.receipt != "" {
+		if _, err := os.Stat(delivery.receipt); err == nil {
+			session.Unlock(generation)
+			apiJSON(writer, http.StatusOK, map[string]string{"status": "sent"})
+			return
+		}
 	}
 	if engine.sessions.ActiveSessionID(delivery.SessionKey) != session.ID ||
 		(delivery.ThreadID != "" && delivery.ThreadID != session.GetAgentSessionID()) {
@@ -81,6 +100,19 @@ func (server *APIServer) handleToolOutput(writer http.ResponseWriter, request *h
 	case <-request.Context().Done():
 	case <-engine.ctx.Done():
 		http.Error(writer, "engine stopped", http.StatusBadGateway)
+	}
+}
+
+func (delivery *toolDelivery) recordSent() {
+	if delivery.receipt == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(delivery.receipt), 0700); err != nil {
+		slog.Warn("cannot create tool receipt directory", "error", err)
+		return
+	}
+	if err := os.WriteFile(delivery.receipt, nil, 0600); err != nil {
+		slog.Warn("cannot record tool delivery", "error", err)
 	}
 }
 

@@ -510,6 +510,7 @@ type UserQuestionOption struct {
 type Event struct {
 	Type                     EventType
 	Content                  string
+	FinalText                string
 	PublicProgress           bool           // only user-facing assistant commentary, never reasoning
 	ToolName                 string         // populated for EventToolUse, EventPermissionRequest
 	ToolInput                string         // human-readable summary of tool input
