@@ -604,13 +604,28 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	if activeTurn != "" {
 		return s.steerTurn(threadID, activeTurn, input)
 	}
-	return s.startTurn(threadID, input, turnRevision)
+	return s.startTurn(threadID, input, turnRevision, nil)
 }
 
-func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64) error {
+func (s *appServerSession) SendToolOutput(name, output string) error {
+	threadID := s.CurrentSessionID()
+	s.stateMu.Lock()
+	active, revision := s.currentTurn, s.turnRevision
+	s.stateMu.Unlock()
+	if !s.alive.Load() || threadID == "" || active != "" {
+		return fmt.Errorf("codex app-server: thread not idle for tool output")
+	}
+	result := map[string]any{"name": name, "output": output, "kind": "toolResult", "retain": true}
+	return s.startTurn(threadID, []map[string]any{}, revision, result)
+}
+
+func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64, output map[string]any) error {
 	params := map[string]any{
 		"threadId": threadID,
 		"input":    input,
+	}
+	if output != nil {
+		params["toolOutput"] = output
 	}
 	if model := s.GetModel(); model != "" {
 		params["model"] = model

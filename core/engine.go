@@ -4485,12 +4485,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 
 	turnStart := time.Now()
 
-	e.i18n.DetectAndSet(msg.Content)
-	session.AddHistory("user", msg.Content)
-	// Persist user message immediately so crashes between user input and
-	// assistant reply don't lose it (the assistant-side Save below depends
-	// on the turn completing without a process crash).
-	sessions.Save()
+	if msg.toolOutput == nil {
+		e.i18n.DetectAndSet(msg.Content)
+		session.AddHistory("user", msg.Content)
+		sessions.Save()
+	}
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -4523,9 +4522,19 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	defer stopRecallMonitor()
 
 	if state.agentSession == nil {
+		if msg.toolOutput != nil {
+			msg.toolOutput.started <- fmt.Errorf("agent session unavailable")
+			return
+		}
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
 		e.notifyDroppedQueuedMessages(state, fmt.Errorf("failed to start agent session"))
 		return
+	}
+	if msg.toolOutput != nil {
+		if _, supported := state.agentSession.(ToolOutputSender); !supported {
+			msg.toolOutput.started <- ErrNotSupported
+			return
+		}
 	}
 	e.cancelAgentSessionIdleClose(state)
 
@@ -4579,8 +4588,12 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		drainEvents(state.agentSession.Events())
 	}
 
-	promptContent := e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-	promptContent, bootstrapHistory := e.historyBootstrapPrompt(session, agent.Name(), promptContent)
+	var promptContent string
+	var bootstrapHistory bool
+	if msg.toolOutput == nil {
+		promptContent = e.buildSenderPrompt(msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+		promptContent, bootstrapHistory = e.historyBootstrapPrompt(session, agent.Name(), promptContent)
+	}
 
 	sendStart := time.Now()
 	state.mu.Lock()
@@ -4596,6 +4609,12 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// EventPermissionRequest while blocked — the event loop must run in parallel.
 	sendDone := make(chan error, 1)
 	go func() {
+		if msg.toolOutput != nil {
+			err := msg.toolOutput.send(as)
+			msg.toolOutput.started <- err
+			sendDone <- err
+			return
+		}
 		if as == nil {
 			sendDone <- fmt.Errorf("agent session became nil")
 			return
@@ -4870,6 +4889,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		envVars := []string{
 			"CC_PROJECT=" + e.name,
 			"CC_SESSION_KEY=" + ccKey,
+			"CC_SESSION_ID=" + session.ID,
 		}
 		if e.dataDir != "" {
 			envVars = append(envVars, "CC_DATA_DIR="+e.dataDir)
