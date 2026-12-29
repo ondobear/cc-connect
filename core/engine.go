@@ -6168,36 +6168,20 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	var progress turnProgress
 	progressTimer := time.NewTimer(time.Until(turnStart.Add(turnProgressInterval)))
 	defer progressTimer.Stop()
-	var renderer TurnPreviewRenderer
-	resetWorkPreview := func() {
-		renderer = nil
-		if msgID != "" && streamCard == nil && e.display.Mode == "quiet" && e.display.CardMode != "rich" &&
-			!e.display.ThinkingMessages && !e.display.ToolMessages && !e.instantReply.Enabled && sp.canPreview() {
-			renderer, _ = sp.platform.(TurnPreviewRenderer)
-		}
-		if renderer != nil {
-			progressTimer.Reset(time.Until(turnStart.Add(10 * time.Second)))
-		}
-	}
-	resetWorkPreview()
 	for {
 		var event Event
 		var ok bool
 
 		select {
 		case <-progressTimer.C:
+			if _, rich := sp.platform.(RichCardSupporter); rich && e.display.CardMode == "rich" {
+				continue
+			}
 			elapsed := time.Since(turnStart)
 			gen, _ := session.busyLockSnapshot()
 			state.mu.Lock()
 			target, stopped := state.platform, state.stopped || state.turnCancelled || state.silentEmpty
 			state.mu.Unlock()
-			if renderer != nil {
-				if !stopped && gen != 0 && gen == lockGen && e.ctx.Err() == nil && !silentHold && len(textParts) == 0 &&
-					sp.showWorkPreview(progress.preview(renderer, e.i18n, elapsed)) {
-					progressTimer.Reset(5 * time.Second)
-				}
-				continue
-			}
 			progressTimer.Reset(turnProgressInterval - elapsed%turnProgressInterval)
 			if !stopped && gen != 0 && gen == lockGen && e.ctx.Err() == nil {
 				if err := e.replyWithError(target, replyCtx, progress.summary(e, elapsed)); err == nil {
@@ -6299,9 +6283,6 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			e.cleanupInteractiveState(sessionKey, state)
 			return
 		case <-e.ctx.Done():
-			if renderer != nil && len(textParts) == 0 {
-				sp.discard()
-			}
 			state.mu.Lock()
 			state.eventsNeedResync = true
 			state.mu.Unlock()
@@ -6359,9 +6340,6 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		}
 
 		switch event.Type {
-		case EventWorkProgress:
-			progress.updateWork(event.Progress)
-
 		case EventModelSwitch:
 			e.relayModelSwitch(p, replyCtx, sessionKey, event.ModelSwitch)
 
@@ -6379,7 +6357,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			lastRichCardLen = 0
 
 		case EventThinking:
-			if event.PublicProgress && e.display.Mode == "quiet" {
+			if event.PublicProgress && e.display.Mode == "quiet" && !hasRichCard {
 				progress.add(event.Content)
 			}
 			if isEllipsisOnly(event.Content) {
@@ -6479,10 +6457,6 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			toolCount++
 			if e.display.Mode == "quiet" {
 				progress.calls++
-				if renderer, ok := p.(TurnPreviewRenderer); ok && !hasRichCard && sp.canPreview() {
-					label := renderer.PreviewToolLabel(event.ToolName, event.ToolInput)
-					progress.startTool(event, e.i18n.T(label))
-				}
 				// Only a tool boundary confirms this isn't a partial final answer.
 				if !hasRichCard && streamCard == nil && !sp.canPreview() && !silentHold {
 					progress.capture(textParts, segmentStart)
@@ -6492,6 +6466,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				// When tool messages are suppressed, skip card updates on tool events.
 				if !e.display.ToolMessages {
 					break
+				}
+				if e.display.Mode == "quiet" {
+					event.ToolInput = ""
 				}
 				toolSteps = appendToolStep(toolSteps, event.ToolName, truncateIf(formatToolInput(event.ToolName, event.ToolInput), e.display.ToolMaxLen))
 				if cardMessageID == nil {
@@ -6629,9 +6606,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 		case EventToolResult:
 			if e.display.Mode == "quiet" {
-				progress.updateWork(event.Progress)
 				progress.results++
-				progress.finishTool(event)
 			}
 			if e.display.ToolMessages {
 				result := strings.TrimSpace(event.ToolResult)
@@ -6643,6 +6618,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				}
 				if result != "" || event.ToolStatus != "" || event.ToolExitCode != nil || event.ToolSuccess != nil {
 					if hasRichCard {
+						if e.display.Mode == "quiet" {
+							event.ToolInput, result = "", ""
+						}
 						toolSteps = mergeRichToolResult(toolSteps, event, result, e.display.ToolMaxLen)
 						if cardMessageID == nil {
 							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
@@ -7427,7 +7405,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 				}
 				slog.Debug("EventResult: suppressed duplicate side-channel text", "response_len", len(fullResponse))
-			} else if sp.finishWithActivity(fullResponse, statusFooter, progress.view(e.i18n, turnDuration)) {
+			} else if sp.finish(fullResponse, statusFooter) {
 				answerSent = true
 				slog.Debug("EventResult: finalized via stream preview", "response_len", len(fullResponse), "footer_len", len(statusFooter))
 			} else {
@@ -7614,8 +7592,6 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 				}
 
-				resetWorkPreview()
-
 				// Send instant reply for queued turn if no streaming card is active.
 				if e.instantReply.Enabled && streamCard == nil {
 					replyContent := e.instantReply.Content
@@ -7667,11 +7643,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 		case EventError:
 			cp.Finalize(ProgressCardStateFailed)
-			_, canShowFailure := sp.platform.(TurnPreviewRenderer)
-			showFailure := canShowFailure && e.display.Mode == "quiet" && !hasRichCard && streamCard == nil && event.Error != nil
-			if !showFailure {
-				sp.discard()
-			}
+			sp.discard()
 			// A backend can create its resumable session before a turn fails
 			// (for example Codex emits thread.started, then turn.failed). Persist
 			// that ID here as well as from event.SessionID so the retry reuses the
@@ -7705,18 +7677,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					Platform:   p.Name(),
 					Error:      event.Error.Error(),
 				})
-				if showFailure {
-					if !silentHold && len(textParts) > segmentStart {
-						partial := strings.TrimSpace(strings.Join(textParts[segmentStart:], ""))
-						if partial != "" && !isSilentReply(partial) {
-							userMsg = partial + "\n\n" + userMsg
-						}
-					}
-					userMsg = "## ⚠ " + e.i18n.T(MsgPreviewFailed) + "\n" + userMsg
-				}
-				if !showFailure || !sp.finish(userMsg, "") {
-					e.send(p, replyCtx, userMsg)
-				}
+				e.send(p, replyCtx, userMsg)
 			}
 			// Only drop queued messages if the agent session is dead.
 			// Some agents (e.g. Codex) emit EventError for per-turn failures
@@ -7729,9 +7690,6 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	}
 
 channelClosed:
-	if renderer != nil && len(textParts) == 0 {
-		sp.discard()
-	}
 	// Channel closed - process exited unexpectedly
 	slog.Warn("agent process exited", "session_key", sessionKey)
 	state.mu.Lock()
@@ -7784,7 +7742,7 @@ channelClosed:
 					}
 				}
 			}
-		} else if sp.finishWithActivity(fullResponse, "", progress.view(e.i18n, time.Since(turnStart))) {
+		} else if sp.finish(fullResponse, "") {
 			slog.Debug("stream preview: finalized in-place (process exited)")
 		} else {
 			for _, chunk := range SplitMessageCodeFenceAware(fullResponse, maxPlatformMessageLen) {

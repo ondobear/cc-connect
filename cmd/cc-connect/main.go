@@ -437,7 +437,7 @@ func main() {
 			}
 		}
 		slog.Info("effective display settings",
-			"project", proj.Name, "mode", mode,
+			"project", proj.Name, "mode", mode, "card_mode", config.EffectiveCardMode(cfg, &proj),
 			"thinking_messages", thinkingMessages, "tool_messages", toolMessages,
 			"reply_footer", showFooter, "show_context_indicator", showCtx,
 			"show_workdir_indicator", showWorkdir,

@@ -11,9 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -207,7 +205,6 @@ type appServerSession struct {
 	readDone  chan struct{} // drain stdout before cmd.Wait closes its pipe
 
 	stateMu      sync.Mutex
-	workTails    map[string]string
 	pendingMsgs  []string
 	finalItem    string
 	streamed     bool
@@ -1339,32 +1336,9 @@ func (s *appServerSession) handleResponse(resp rpcResponseEnvelope) {
 
 func (s *appServerSession) beginTurnLocked(id string) {
 	s.currentTurn = id
-	s.workTails = nil
 	s.pendingMsgs = s.pendingMsgs[:0]
 	s.finalItem, s.finalText, s.streamed = "", "", false
 	s.lastUsage = codexTokenUsage{}
-}
-
-const workPrefix = "::cc-progress::"
-
-var workCounter = regexp.MustCompile(`(?m)^` + workPrefix + `(inputs|sources) ([0-9]{1,9})/([1-9][0-9]{0,8})\r?$`)
-
-func (s *appServerSession) workLines(itemID, delta string) string {
-	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	if tail := s.workTails[itemID]; tail != "" {
-		delta = tail + delta
-		delete(s.workTails, itemID)
-	}
-	start := strings.LastIndexByte(delta, '\n') + 1
-	tail := delta[start:]
-	if len(tail) > 0 && len(tail) < 48 && (strings.HasPrefix(workPrefix, tail) || strings.HasPrefix(tail, workPrefix)) {
-		if s.workTails == nil {
-			s.workTails = make(map[string]string)
-		}
-		s.workTails[itemID] = strings.Clone(tail)
-	}
-	return delta[:start]
 }
 
 func (s *appServerSession) handleNotification(method string, paramsRaw json.RawMessage) {
@@ -1376,44 +1350,6 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 			s.beginTurnLocked(notif.Turn.ID)
 			s.stateMu.Unlock()
 			s.storeContextUsage(nil)
-		}
-
-	case "turn/plan/updated":
-		var update struct {
-			ThreadID, TurnID string
-			Plan             []struct{ Step, Status string }
-		}
-		if json.Unmarshal(paramsRaw, &update) != nil || !s.acceptsTurnNotification(method, update.ThreadID, update.TurnID) {
-			return
-		}
-		work := &core.WorkProgress{Label: core.MsgPreviewSteps, Total: len(update.Plan)}
-		for _, step := range update.Plan {
-			switch step.Status {
-			case "completed":
-				work.Done++
-			case "inProgress", "in_progress":
-				work.Step = truncate(strings.Join(strings.Fields(step.Step), " "), 120)
-			}
-		}
-		s.emit(core.Event{Type: core.EventWorkProgress, Progress: work})
-
-	case "item/commandExecution/outputDelta":
-		var part struct{ ThreadID, TurnID, ItemID, Delta string }
-		if json.Unmarshal(paramsRaw, &part) != nil || part.ItemID == "" || !s.acceptsTurnNotification(method, part.ThreadID, part.TurnID) {
-			return
-		}
-		lines := s.workLines(part.ItemID, part.Delta)
-		if !strings.Contains(lines, workPrefix) {
-			return
-		}
-		for _, match := range workCounter.FindAllStringSubmatch(lines, -1) {
-			work := &core.WorkProgress{ItemID: part.ItemID, Label: core.MsgPreviewInputs}
-			if match[1] == "sources" {
-				work.Label = core.MsgPreviewSources
-			}
-			work.Done, _ = strconv.Atoi(match[2])
-			work.Total, _ = strconv.Atoi(match[3])
-			s.emit(core.Event{Type: core.EventWorkProgress, Progress: work})
 		}
 
 	case "item/agentMessage/delta":
@@ -1553,41 +1489,32 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 
 	s.flushPendingAsThinking()
 
-	// Start and completion can arrive in different orders for parallel calls.
-	itemID, _ := item["id"].(string)
-	startTool := func(name, input string) {
-		s.emit(core.Event{
-			Type: core.EventToolUse, ToolName: name, ToolInput: input,
-			Progress: &core.WorkProgress{ItemID: itemID},
-		})
-	}
 	switch itemType {
 	case "commandExecution":
 		command, _ := item["command"].(string)
-		startTool("Bash", command)
+		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Bash", ToolInput: command})
 
 	case "mcpToolCall":
 		server, _ := item["server"].(string)
 		tool, _ := item["tool"].(string)
 		name := strings.Trim(strings.Join([]string{server, tool}, ":"), ":")
-		startTool("MCP", name+"\n"+appServerJSON(item["arguments"]))
+		s.emit(core.Event{Type: core.EventToolUse, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
 
 	case "webSearch":
 		query, _ := item["query"].(string)
-		startTool("WebSearch", query)
+		s.emit(core.Event{Type: core.EventToolUse, ToolName: "WebSearch", ToolInput: query})
 
 	case "dynamicToolCall":
 		tool, _ := item["tool"].(string)
-		startTool(tool, appServerJSON(item["arguments"]))
+		s.emit(core.Event{Type: core.EventToolUse, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
 
 	case "fileChange":
-		startTool("Patch", appServerJSON(item["changes"]))
+		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
 	}
 }
 
 func (s *appServerSession) handleItemCompleted(item map[string]any) {
 	itemType, _ := item["type"].(string)
-	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1636,12 +1563,8 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 			exitCodePtr = &exitCode
 		}
 		success := appServerToolSuccess(status, exitCodePtr)
-		s.stateMu.Lock()
-		delete(s.workTails, itemID)
-		s.stateMu.Unlock()
 		s.emit(core.Event{
 			Type:         core.EventToolResult,
-			Progress:     &core.WorkProgress{ItemID: itemID},
 			ToolName:     "Bash",
 			ToolInput:    command,
 			ToolResult:   truncate(strings.TrimSpace(output), 500),
@@ -1660,7 +1583,6 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
-			Progress:    &core.WorkProgress{ItemID: itemID},
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1671,7 +1593,6 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		query, _ := item["query"].(string)
 		s.emit(core.Event{
 			Type:       core.EventToolResult,
-			Progress:   &core.WorkProgress{ItemID: itemID},
 			ToolName:   "WebSearch",
 			ToolResult: truncate(strings.TrimSpace(query), 500),
 		})
@@ -1683,7 +1604,6 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
-			Progress:    &core.WorkProgress{ItemID: itemID},
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1694,7 +1614,6 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type: core.EventToolResult, ToolName: "Patch", ToolStatus: status, ToolSuccess: &success,
-			Progress: &core.WorkProgress{ItemID: itemID},
 		})
 	}
 }

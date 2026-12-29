@@ -583,20 +583,6 @@ const (
 	MsgPermissionExpired  MsgKey = "permission_expired"
 	MsgTurnStillRunning   MsgKey = "turn_still_running"
 	MsgTurnActivity       MsgKey = "turn_activity"
-	MsgPreviewAnalyze     MsgKey = "preview_analyze"
-	MsgPreviewRead        MsgKey = "preview_read"
-	MsgPreviewActivity    MsgKey = "preview_activity"
-	MsgPreviewFiles       MsgKey = "preview_files"
-	MsgPreviewSearch      MsgKey = "preview_search"
-	MsgPreviewWeb         MsgKey = "preview_web"
-	MsgPreviewEdit        MsgKey = "preview_edit"
-	MsgPreviewRun         MsgKey = "preview_run"
-	MsgPreviewTool        MsgKey = "preview_tool"
-	MsgPreviewReview      MsgKey = "preview_review"
-	MsgPreviewSources     MsgKey = "preview_sources"
-	MsgPreviewInputs      MsgKey = "preview_inputs"
-	MsgPreviewSteps       MsgKey = "preview_steps"
-	MsgPreviewFailed      MsgKey = "preview_failed"
 
 	// Agent-emitted notices. Agents render these through LocalizedMessage so a
 	// notice written by the agent layer still follows the operator's language.
@@ -3480,62 +3466,6 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 仍在處理 · 已執行 %d 分鐘",
 		LangJapanese:           "⏳ 処理中 · %d 分経過",
 		LangSpanish:            "⏳ En curso · %d min transcurridos",
-	},
-	MsgPreviewAnalyze: {
-		LangEnglish: "Analyzing the question", LangChinese: "正在分析问题", LangTraditionalChinese: "正在分析問題",
-		LangJapanese: "質問を分析中", LangSpanish: "Analizando la pregunta",
-	},
-	MsgPreviewRead: {
-		LangEnglish: "Running tools", LangChinese: "正在使用工具", LangTraditionalChinese: "正在使用工具",
-		LangJapanese: "ツールを実行中", LangSpanish: "Ejecutando herramientas",
-	},
-	MsgPreviewActivity: {
-		LangEnglish: "%d calls · %d results", LangChinese: "工具调用 %d 次 · 已返回 %d 次", LangTraditionalChinese: "工具呼叫 %d 次 · 已回傳 %d 次",
-		LangJapanese: "実行 %d 件 · 結果 %d 件", LangSpanish: "%d llamadas · %d respuestas",
-	},
-	MsgPreviewFiles: {
-		LangEnglish: "Read files", LangChinese: "查看文件", LangTraditionalChinese: "查看檔案",
-		LangJapanese: "ファイルを確認", LangSpanish: "Leer archivos",
-	},
-	MsgPreviewSearch: {
-		LangEnglish: "Search files", LangChinese: "检索文件", LangTraditionalChinese: "搜尋檔案",
-		LangJapanese: "ファイルを検索", LangSpanish: "Buscar en archivos",
-	},
-	MsgPreviewWeb: {
-		LangEnglish: "Look up web sources", LangChinese: "查阅网页", LangTraditionalChinese: "查閱網頁",
-		LangJapanese: "ウェブを検索", LangSpanish: "Consultar la web",
-	},
-	MsgPreviewEdit: {
-		LangEnglish: "Edit files", LangChinese: "更新文件", LangTraditionalChinese: "更新檔案",
-		LangJapanese: "ファイルを編集", LangSpanish: "Editar archivos",
-	},
-	MsgPreviewRun: {
-		LangEnglish: "Run command", LangChinese: "执行命令", LangTraditionalChinese: "執行命令",
-		LangJapanese: "コマンドを実行", LangSpanish: "Ejecutar comando",
-	},
-	MsgPreviewTool: {
-		LangEnglish: "Call tool", LangChinese: "调用工具", LangTraditionalChinese: "呼叫工具",
-		LangJapanese: "ツール呼び出し", LangSpanish: "Usar herramienta",
-	},
-	MsgPreviewReview: {
-		LangEnglish: "Reviewing results", LangChinese: "正在整理结果", LangTraditionalChinese: "正在整理結果",
-		LangJapanese: "結果を整理中", LangSpanish: "Revisando los resultados",
-	},
-	MsgPreviewSources: {
-		LangEnglish: "Checking sources", LangChinese: "正在查询数据源", LangTraditionalChinese: "正在查詢資料來源",
-		LangJapanese: "データソースを照会中", LangSpanish: "Consultando fuentes",
-	},
-	MsgPreviewInputs: {
-		LangEnglish: "Loading reconciliation inputs", LangChinese: "正在读取核对文件", LangTraditionalChinese: "正在讀取核對檔案",
-		LangJapanese: "照合用ファイルを読込中", LangSpanish: "Leyendo archivos de conciliación",
-	},
-	MsgPreviewSteps: {
-		LangEnglish: "Task steps", LangChinese: "任务步骤", LangTraditionalChinese: "任務步驟",
-		LangJapanese: "タスクの手順", LangSpanish: "Pasos de la tarea",
-	},
-	MsgPreviewFailed: {
-		LangEnglish: "Request interrupted", LangChinese: "本次回答中断", LangTraditionalChinese: "本次回答中斷",
-		LangJapanese: "応答が中断されました", LangSpanish: "Respuesta interrumpida",
 	},
 	MsgTurnActivity: {
 		LangEnglish:            "Since last update: %d tool calls, %d results received.",
