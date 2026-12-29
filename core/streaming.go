@@ -55,6 +55,7 @@ type streamPreview struct {
 	lastSentText      string // what was last successfully sent to the platform
 	lastSentAt        time.Time
 	lastSentViaUpdate bool // true if lastSentText was delivered via UpdateMessage (not SendPreviewStart)
+	workUpdates       int
 	previewMsgID      any  // platform-specific ID for the preview message (returned by SendPreviewStart)
 	degraded          bool // if true, stop trying (platform doesn't support it or permanent error)
 
@@ -229,6 +230,9 @@ func (sp *streamPreview) scheduleFlushLocked(delay time.Duration) {
 	sp.timer = time.AfterFunc(delay, func() {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
+		if sp.timer == nil {
+			return
+		}
 		sp.timer = nil
 		if sp.degraded {
 			return
@@ -266,6 +270,12 @@ func (sp *streamPreview) showWorkPreview(card string) bool {
 	ctx, cancel := context.WithTimeout(sp.ctx, 3*time.Second)
 	defer cancel()
 	sp.sendPreviewLocked(ctx, card)
+	if sp.previewMsgID != nil && sp.lastSentText == card {
+		sp.workUpdates++
+		if sp.workUpdates == 1 {
+			slog.Info("work preview started", "platform", sp.platform.Name())
+		}
+	}
 	sp.lastSentText = ""
 	sp.lastSentAt = time.Time{}
 	return sp.previewMsgID != nil && !sp.degraded
@@ -311,6 +321,10 @@ func (sp *streamPreview) sendPreviewLocked(ctx context.Context, text string) {
 	// Update existing preview message
 	slog.Debug("stream preview: updating via UpdateMessage", "text_len", len(text))
 	if err := updater.UpdateMessage(ctx, sp.previewMsgID, text); err != nil {
+		if sp.workUpdates > 0 {
+			slog.Warn("work preview edit failed, retaining card for next update", "platform", sp.platform.Name(), "error", err)
+			return
+		}
 		slog.Debug("stream preview: update failed, degrading", "error", err)
 		sp.degraded = true
 		return
@@ -440,6 +454,12 @@ func (sp *streamPreview) discard() {
 // interface and statusFooter is non-empty, finish falls back to appending the
 // footer inline to finalText before the regular UpdateMessage call.
 func (sp *streamPreview) finish(finalText, statusFooter string) bool {
+	return sp.finishWithActivity(finalText, statusFooter, TurnPreview{})
+}
+
+// Apply the collapsed activity panel only to the on-screen answer. A failed
+// edit still falls back to the original reply, without card JSON in chat.
+func (sp *streamPreview) finishWithActivity(finalText, statusFooter string, view TurnPreview) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
@@ -501,6 +521,17 @@ func (sp *streamPreview) finish(finalText, statusFooter string) bool {
 	if finalText == "" {
 		slog.Debug("stream preview finish: empty final text")
 		return false
+	}
+	if renderer, ok := sp.platform.(TurnPreviewRenderer); ok && sp.workUpdates > 0 && view.Elapsed != "" {
+		if card := renderer.BuildTurnAnswer(finalText, statusFooter, view); card != "" {
+			if err := updater.UpdateMessage(sp.ctx, sp.previewMsgID, card); err == nil {
+				slog.Info("work preview finalized", "platform", sp.platform.Name(), "progress_frames", sp.workUpdates)
+				sp.lastSentViaUpdate = true
+				return true
+			} else {
+				slog.Warn("work preview: retrying final answer without activity", "error", err)
+			}
+		}
 	}
 
 	// If the final text is identical to what was last sent via UpdateMessage
@@ -581,6 +612,7 @@ func (sp *streamPreview) setStatus(status CardStatus) {
 func (sp *streamPreview) detachPreview() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.workUpdates = 0
 	sp.previewMsgID = nil
 }
 

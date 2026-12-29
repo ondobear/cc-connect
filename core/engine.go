@@ -6479,6 +6479,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			toolCount++
 			if e.display.Mode == "quiet" {
 				progress.calls++
+				if renderer, ok := p.(TurnPreviewRenderer); ok && !hasRichCard && sp.canPreview() {
+					label := renderer.PreviewToolLabel(event.ToolName, event.ToolInput)
+					progress.startTool(event, e.i18n.T(label))
+				}
 				// Only a tool boundary confirms this isn't a partial final answer.
 				if !hasRichCard && streamCard == nil && !sp.canPreview() && !silentHold {
 					progress.capture(textParts, segmentStart)
@@ -6627,6 +6631,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			if e.display.Mode == "quiet" {
 				progress.updateWork(event.Progress)
 				progress.results++
+				progress.finishTool(event)
 			}
 			if e.display.ToolMessages {
 				result := strings.TrimSpace(event.ToolResult)
@@ -7422,7 +7427,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 				}
 				slog.Debug("EventResult: suppressed duplicate side-channel text", "response_len", len(fullResponse))
-			} else if sp.finish(fullResponse, statusFooter) {
+			} else if sp.finishWithActivity(fullResponse, statusFooter, progress.view(e.i18n, turnDuration)) {
 				answerSent = true
 				slog.Debug("EventResult: finalized via stream preview", "response_len", len(fullResponse), "footer_len", len(statusFooter))
 			} else {
@@ -7779,7 +7784,7 @@ channelClosed:
 					}
 				}
 			}
-		} else if sp.finish(fullResponse, "") {
+		} else if sp.finishWithActivity(fullResponse, "", progress.view(e.i18n, time.Since(turnStart))) {
 			slog.Debug("stream preview: finalized in-place (process exited)")
 		} else {
 			for _, chunk := range SplitMessageCodeFenceAware(fullResponse, maxPlatformMessageLen) {

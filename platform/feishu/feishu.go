@@ -4374,7 +4374,8 @@ var markdownIndicators = []string{
 }
 
 func containsMarkdown(s string) bool {
-	if strings.HasPrefix(s, "## ") {
+	first, _, _ := strings.Cut(strings.TrimLeft(s, "\r\n"), "\n")
+	if answerTitle.MatchString(first) || answerEquation.MatchString(s) {
 		return true
 	}
 	for _, ind := range markdownIndicators {

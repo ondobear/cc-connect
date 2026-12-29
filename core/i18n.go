@@ -585,6 +585,13 @@ const (
 	MsgTurnActivity       MsgKey = "turn_activity"
 	MsgPreviewAnalyze     MsgKey = "preview_analyze"
 	MsgPreviewRead        MsgKey = "preview_read"
+	MsgPreviewActivity    MsgKey = "preview_activity"
+	MsgPreviewFiles       MsgKey = "preview_files"
+	MsgPreviewSearch      MsgKey = "preview_search"
+	MsgPreviewWeb         MsgKey = "preview_web"
+	MsgPreviewEdit        MsgKey = "preview_edit"
+	MsgPreviewRun         MsgKey = "preview_run"
+	MsgPreviewTool        MsgKey = "preview_tool"
 	MsgPreviewReview      MsgKey = "preview_review"
 	MsgPreviewSources     MsgKey = "preview_sources"
 	MsgPreviewInputs      MsgKey = "preview_inputs"
@@ -3479,8 +3486,36 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese: "質問を分析中", LangSpanish: "Analizando la pregunta",
 	},
 	MsgPreviewRead: {
-		LangEnglish: "Processing", LangChinese: "正在处理", LangTraditionalChinese: "正在處理",
-		LangJapanese: "処理中", LangSpanish: "Procesando",
+		LangEnglish: "Running tools", LangChinese: "正在使用工具", LangTraditionalChinese: "正在使用工具",
+		LangJapanese: "ツールを実行中", LangSpanish: "Ejecutando herramientas",
+	},
+	MsgPreviewActivity: {
+		LangEnglish: "%d calls · %d results", LangChinese: "工具调用 %d 次 · 已返回 %d 次", LangTraditionalChinese: "工具呼叫 %d 次 · 已回傳 %d 次",
+		LangJapanese: "実行 %d 件 · 結果 %d 件", LangSpanish: "%d llamadas · %d respuestas",
+	},
+	MsgPreviewFiles: {
+		LangEnglish: "Read files", LangChinese: "查看文件", LangTraditionalChinese: "查看檔案",
+		LangJapanese: "ファイルを確認", LangSpanish: "Leer archivos",
+	},
+	MsgPreviewSearch: {
+		LangEnglish: "Search files", LangChinese: "检索文件", LangTraditionalChinese: "搜尋檔案",
+		LangJapanese: "ファイルを検索", LangSpanish: "Buscar en archivos",
+	},
+	MsgPreviewWeb: {
+		LangEnglish: "Look up web sources", LangChinese: "查阅网页", LangTraditionalChinese: "查閱網頁",
+		LangJapanese: "ウェブを検索", LangSpanish: "Consultar la web",
+	},
+	MsgPreviewEdit: {
+		LangEnglish: "Edit files", LangChinese: "更新文件", LangTraditionalChinese: "更新檔案",
+		LangJapanese: "ファイルを編集", LangSpanish: "Editar archivos",
+	},
+	MsgPreviewRun: {
+		LangEnglish: "Run command", LangChinese: "执行命令", LangTraditionalChinese: "執行命令",
+		LangJapanese: "コマンドを実行", LangSpanish: "Ejecutar comando",
+	},
+	MsgPreviewTool: {
+		LangEnglish: "Call tool", LangChinese: "调用工具", LangTraditionalChinese: "呼叫工具",
+		LangJapanese: "ツール呼び出し", LangSpanish: "Usar herramienta",
 	},
 	MsgPreviewReview: {
 		LangEnglish: "Reviewing results", LangChinese: "正在整理结果", LangTraditionalChinese: "正在整理結果",

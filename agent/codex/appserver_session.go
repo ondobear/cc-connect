@@ -1381,15 +1381,18 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 	case "turn/plan/updated":
 		var update struct {
 			ThreadID, TurnID string
-			Plan             []struct{ Status string }
+			Plan             []struct{ Step, Status string }
 		}
 		if json.Unmarshal(paramsRaw, &update) != nil || !s.acceptsTurnNotification(method, update.ThreadID, update.TurnID) {
 			return
 		}
 		work := &core.WorkProgress{Label: core.MsgPreviewSteps, Total: len(update.Plan)}
 		for _, step := range update.Plan {
-			if step.Status == "completed" {
+			switch step.Status {
+			case "completed":
 				work.Done++
+			case "inProgress", "in_progress":
+				work.Step = truncate(strings.Join(strings.Fields(step.Step), " "), 120)
 			}
 		}
 		s.emit(core.Event{Type: core.EventWorkProgress, Progress: work})
@@ -1550,32 +1553,41 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 
 	s.flushPendingAsThinking()
 
+	// Start and completion can arrive in different orders for parallel calls.
+	itemID, _ := item["id"].(string)
+	startTool := func(name, input string) {
+		s.emit(core.Event{
+			Type: core.EventToolUse, ToolName: name, ToolInput: input,
+			Progress: &core.WorkProgress{ItemID: itemID},
+		})
+	}
 	switch itemType {
 	case "commandExecution":
 		command, _ := item["command"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Bash", ToolInput: command})
+		startTool("Bash", command)
 
 	case "mcpToolCall":
 		server, _ := item["server"].(string)
 		tool, _ := item["tool"].(string)
 		name := strings.Trim(strings.Join([]string{server, tool}, ":"), ":")
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
+		startTool("MCP", name+"\n"+appServerJSON(item["arguments"]))
 
 	case "webSearch":
 		query, _ := item["query"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "WebSearch", ToolInput: query})
+		startTool("WebSearch", query)
 
 	case "dynamicToolCall":
 		tool, _ := item["tool"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
+		startTool(tool, appServerJSON(item["arguments"]))
 
 	case "fileChange":
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
+		startTool("Patch", appServerJSON(item["changes"]))
 	}
 }
 
 func (s *appServerSession) handleItemCompleted(item map[string]any) {
 	itemType, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1624,7 +1636,6 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 			exitCodePtr = &exitCode
 		}
 		success := appServerToolSuccess(status, exitCodePtr)
-		itemID, _ := item["id"].(string)
 		s.stateMu.Lock()
 		delete(s.workTails, itemID)
 		s.stateMu.Unlock()
@@ -1649,6 +1660,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			Progress:    &core.WorkProgress{ItemID: itemID},
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1659,6 +1671,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		query, _ := item["query"].(string)
 		s.emit(core.Event{
 			Type:       core.EventToolResult,
+			Progress:   &core.WorkProgress{ItemID: itemID},
 			ToolName:   "WebSearch",
 			ToolResult: truncate(strings.TrimSpace(query), 500),
 		})
@@ -1670,10 +1683,18 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			Progress:    &core.WorkProgress{ItemID: itemID},
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
 			ToolSuccess: &success,
+		})
+	case "fileChange":
+		status, _ := item["status"].(string)
+		success := appServerToolSuccess(status, nil)
+		s.emit(core.Event{
+			Type: core.EventToolResult, ToolName: "Patch", ToolStatus: status, ToolSuccess: &success,
+			Progress: &core.WorkProgress{ItemID: itemID},
 		})
 	}
 }
