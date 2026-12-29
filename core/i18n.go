@@ -477,6 +477,18 @@ const (
 	MsgPermCardBody    MsgKey = "perm_card_body"
 	MsgPermCardNote    MsgKey = "perm_card_note"
 
+	MsgRichTimeout            MsgKey = "rich_timeout"
+	MsgRichAnalyze            MsgKey = "rich_analyze"
+	MsgRichWorking            MsgKey = "rich_working"
+	MsgRichReview             MsgKey = "rich_review"
+	MsgRichWriting            MsgKey = "rich_writing"
+	MsgRichDone               MsgKey = "rich_done"
+	MsgRichFailed             MsgKey = "rich_failed"
+	MsgRichWaiting            MsgKey = "rich_waiting"
+	MsgRichStopped            MsgKey = "rich_stopped"
+	MsgRichActivity           MsgKey = "rich_activity"
+	MsgRichSteps              MsgKey = "rich_steps"
+	MsgRichCalls              MsgKey = "rich_calls"
 	MsgAskQuestionTitle       MsgKey = "ask_question_title"
 	MsgAskQuestionNote        MsgKey = "ask_question_note"
 	MsgAskQuestionNoteMulti   MsgKey = "ask_question_note_multi"
@@ -847,14 +859,14 @@ var messages = map[MsgKey]map[Language]string{
 	},
 	MsgMessageQueued: {
 		LangEnglish:            "📬 Message received — will process after the current task finishes.",
-		LangChinese:            "📬 消息已收到，将在当前任务完成后处理。",
+		LangChinese:            "已排队，当前问题答完后继续。",
 		LangTraditionalChinese: "📬 訊息已收到，將在目前任務完成後處理。",
 		LangJapanese:           "📬 メッセージを受信しました。現在のタスク完了後に処理します。",
 		LangSpanish:            "📬 Mensaje recibido — se procesará después de que termine la tarea actual.",
 	},
 	MsgAgentIdleTimeout: {
 		LangEnglish:            "⏳ This run timed out after %s without new activity. Conversation history was preserved; send another message to continue.",
-		LangChinese:            "⏳ 本轮运行连续 %s 没有新活动，已超时终止。会话历史仍然保留，发送下一条消息即可继续。",
+		LangChinese:            "连续 %s 未收到新进展，已超时停止。回复「继续」可接着处理。",
 		LangTraditionalChinese: "⏳ 本輪執行連續 %s 沒有新活動，已逾時終止。對話歷史仍然保留，傳送下一則訊息即可繼續。",
 		LangJapanese:           "⏳ この実行は %s の間新しい動きがなかったためタイムアウトしました。会話履歴は保持されています。次のメッセージを送信すると続行できます。",
 		LangSpanish:            "⏳ Esta ejecución agotó el tiempo tras %s sin actividad nueva. El historial de la conversación se conservó; envía otro mensaje para continuar.",
@@ -2919,16 +2931,100 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ボタンが反応しない場合は直接返信: allow / deny / allow all",
 		LangSpanish:            "Si los botones no responden, responda: allow / deny / allow all",
 	},
+	MsgRichTimeout: {
+		LangEnglish:            "Time limit reached (%v). Processing stopped.",
+		LangChinese:            "已达到本次处理时限（%v），任务已停止。",
+		LangTraditionalChinese: "已達到本次處理時限（%v），任務已停止。",
+		LangJapanese:           "制限時間（%v）に達したため停止しました。",
+		LangSpanish:            "Se alcanzó el límite de tiempo (%v). Se detuvo la tarea.",
+	},
+	MsgRichAnalyze: {
+		LangEnglish:            "Analyzing",
+		LangChinese:            "正在分析问题",
+		LangTraditionalChinese: "正在分析問題",
+		LangJapanese:           "分析中",
+		LangSpanish:            "Analizando",
+	},
+	MsgRichWorking: {
+		LangEnglish:            "Checking information",
+		LangChinese:            "正在核对资料",
+		LangTraditionalChinese: "正在核對資料",
+		LangJapanese:           "資料を確認中",
+		LangSpanish:            "Revisando datos",
+	},
+	MsgRichReview: {
+		LangEnglish:            "Reviewing results",
+		LangChinese:            "正在整理结果",
+		LangTraditionalChinese: "正在整理結果",
+		LangJapanese:           "結果を確認中",
+		LangSpanish:            "Revisando resultados",
+	},
+	MsgRichWriting: {
+		LangEnglish:            "Writing reply",
+		LangChinese:            "正在生成回答",
+		LangTraditionalChinese: "正在產生回答",
+		LangJapanese:           "回答を作成中",
+		LangSpanish:            "Redactando la respuesta",
+	},
+	MsgRichDone: {
+		LangEnglish:            "Completed",
+		LangChinese:            "已完成",
+		LangTraditionalChinese: "已完成",
+		LangJapanese:           "完了",
+		LangSpanish:            "Completado",
+	},
+	MsgRichFailed: {
+		LangEnglish:            "Unable to finish",
+		LangChinese:            "未能完成",
+		LangTraditionalChinese: "未能完成",
+		LangJapanese:           "完了できませんでした",
+		LangSpanish:            "No se pudo completar",
+	},
+	MsgRichWaiting: {
+		LangEnglish:            "Waiting for input",
+		LangChinese:            "等待选择",
+		LangTraditionalChinese: "等待選擇",
+		LangJapanese:           "入力待ち",
+		LangSpanish:            "Esperando respuesta",
+	},
+	MsgRichStopped: {
+		LangEnglish:            "Stopped",
+		LangChinese:            "已停止",
+		LangTraditionalChinese: "已停止",
+		LangJapanese:           "停止しました",
+		LangSpanish:            "Detenido",
+	},
+	MsgRichActivity: {
+		LangEnglish:            "Activity",
+		LangChinese:            "执行过程",
+		LangTraditionalChinese: "執行過程",
+		LangJapanese:           "実行履歴",
+		LangSpanish:            "Actividad",
+	},
+	MsgRichSteps: {
+		LangEnglish:            "Steps %d/%d",
+		LangChinese:            "计划 %d/%d 步",
+		LangTraditionalChinese: "計畫 %d/%d 步",
+		LangJapanese:           "手順 %d/%d",
+		LangSpanish:            "Pasos %d/%d",
+	},
+	MsgRichCalls: {
+		LangEnglish:            "%d actions finished",
+		LangChinese:            "已执行 %d 次操作",
+		LangTraditionalChinese: "已執行 %d 次操作",
+		LangJapanese:           "%d 件の操作が終了",
+		LangSpanish:            "%d acciones realizadas",
+	},
 	MsgAskQuestionTitle: {
-		LangEnglish:            "Agent Question",
-		LangChinese:            "Agent 提问",
-		LangTraditionalChinese: "Agent 提問",
+		LangEnglish:            "Choose an option",
+		LangChinese:            "请补充信息",
+		LangTraditionalChinese: "請補充資訊",
 		LangJapanese:           "エージェントの質問",
 		LangSpanish:            "Pregunta del agente",
 	},
 	MsgAskQuestionNote: {
 		LangEnglish:            "If buttons are unresponsive, reply with the option number (e.g. 1) or type your answer",
-		LangChinese:            "如果按钮无响应，请回复选项编号（如 1）或直接输入你的回答",
+		LangChinese:            "也可以直接回复选项编号或补充说明。",
 		LangTraditionalChinese: "若按鈕無回應，請回覆選項編號（如 1）或直接輸入你的回答",
 		LangJapanese:           "ボタンが反応しない場合は、番号（例: 1）で返信するか、直接回答を入力してください",
 		LangSpanish:            "Si los botones no responden, responda con el número de opción (ej. 1) o escriba su respuesta",

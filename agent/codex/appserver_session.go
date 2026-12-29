@@ -1352,6 +1352,25 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 			s.storeContextUsage(nil)
 		}
 
+	case "turn/plan/updated":
+		var update struct {
+			ThreadID, TurnID string
+			Plan             []struct{ Step, Status string }
+		}
+		if json.Unmarshal(paramsRaw, &update) != nil || !s.acceptsTurnNotification(method, update.ThreadID, update.TurnID) {
+			return
+		}
+		progress := core.PlanProgress{Total: len(update.Plan)}
+		for _, step := range update.Plan {
+			switch step.Status {
+			case "completed":
+				progress.Completed++
+			case "inProgress", "in_progress":
+				progress.Step = truncate(strings.Join(strings.Fields(step.Step), " "), 72)
+			}
+		}
+		s.emit(core.Event{Type: core.EventPlanProgress, Plan: progress})
+
 	case "item/agentMessage/delta":
 		var part struct{ ThreadID, TurnID, ItemID, Delta string }
 		if json.Unmarshal(paramsRaw, &part) != nil || part.ItemID == "" || part.Delta == "" || !s.acceptsThreadNotification(method, part.ThreadID) {

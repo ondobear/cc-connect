@@ -6164,6 +6164,90 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 	events := state.agentSession.Events()
 	stopCh := state.stopSignal()
+	// Keep card writes on the event loop. A quiet tool or model can be busy
+	// without emitting deltas, but a refresh must not extend the idle timeout.
+	var live RichProgressRenderer
+	var view RichCardProgress
+	var lastRefresh time.Time
+	var refreshTick <-chan time.Time
+	if e.display.Mode == "quiet" && e.display.CardMode == "rich" && streamCard == nil {
+		live, _ = sp.platform.(RichProgressRenderer)
+		if live != nil {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			refreshTick = ticker.C
+		}
+	}
+	progressCard := func(status CardStatus, steps []ToolStep, body string, streaming bool, footer string) string {
+		view.Elapsed = time.Since(turnStart)
+		view.Language = e.i18n.CurrentLang()
+		return live.BuildRichCardWithProgress(status, steps, body, streaming, footer, view)
+	}
+	// Coalesce bursts of tool events. Text deltas retain their own fast path.
+	refreshRich := func(force bool) {
+		if live == nil || silentHold || e.ctx.Err() != nil || (!force && time.Since(lastRefresh) < live.ProgressUpdateInterval()) {
+			return
+		}
+		state.mu.Lock()
+		paused := state.stopped || state.turnCancelled || state.silentEmpty || state.pending != nil || state.pendingUserInput != nil
+		state.mu.Unlock()
+		gen, _ := session.busyLockSnapshot()
+		if paused || gen == 0 || gen != lockGen {
+			return
+		}
+		body := richCardText()
+		if resolver, ok := live.(RichCardMarkdownResolver); ok && body != "" {
+			body = resolver.ResolveRichCardMarkdown(e.ctx, body, false)
+		}
+		card := progressCard(CardStatusWorking, toolSteps, body, true, "")
+		lastRefresh = time.Now()
+		var err error
+		if cardMessageID == nil {
+			cardMessageID, err = live.SendPreviewStart(e.ctx, replyCtx, card)
+			if err != nil {
+				cardMessageID = nil
+			}
+		} else {
+			err = live.UpdateMessage(e.ctx, cardMessageID, card)
+		}
+		if err != nil {
+			slog.Debug("rich card: progress update failed", "platform", sp.platform.Name(), "error", err)
+			return
+		}
+		lastRichCardUpdate = lastRefresh
+		lastRichCardLen = len(partialText)
+	}
+	// Close only the current turn's card. The caller can still send a plain
+	// error if the platform rejected the final edit.
+	finishRich := func(status CardStatus, text string) bool {
+		if live == nil || cardMessageID == nil {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+		defer cancel()
+		card := progressCard(status, toolSteps, text, false, "")
+		err := live.UpdateMessage(ctx, cardMessageID, card)
+		if err != nil {
+			slog.Debug("rich card: terminal update failed", "error", err)
+			return false
+		}
+		cardMessageID = nil
+		return true
+	}
+	defer func() {
+		if live != nil && cardMessageID != nil {
+			finishRich(CardStatusStopped, "")
+		}
+	}()
+	pauseRich := func() {
+		if live != nil && cardMessageID != nil {
+			card := progressCard(CardStatusWaiting, toolSteps, richCardText(), true, "")
+			if err := live.UpdateMessage(e.ctx, cardMessageID, card); err != nil {
+				slog.Debug("rich card: waiting update failed", "error", err)
+			}
+		}
+	}
+
 	// Serialize digests and final replies. Ticks never reset the idle timeout.
 	var progress turnProgress
 	progressTimer := time.NewTimer(time.Until(turnStart.Add(turnProgressInterval)))
@@ -6173,6 +6257,11 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		var ok bool
 
 		select {
+		case <-refreshTick:
+			if msgID != "" && time.Since(turnStart) >= 5*time.Second {
+				refreshRich(false)
+			}
+			continue
 		case <-progressTimer.C:
 			if _, rich := sp.platform.(RichCardSupporter); rich && e.display.CardMode == "rich" {
 				continue
@@ -6217,7 +6306,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				state.mu.Lock()
 				p := state.platform
 				state.mu.Unlock()
-				e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+				message := fmt.Sprintf(e.i18n.T(MsgError), err)
+				if !finishRich(CardStatusError, message) {
+					e.send(p, replyCtx, message)
+				}
 				return
 			}
 			continue
@@ -6230,7 +6322,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.eventsNeedResync = true
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout))
+			message := fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout)
+			if !finishRich(CardStatusError, message) {
+				e.send(p, replyCtx, message)
+			}
 			e.notifyDroppedQueuedMessagesWithText(state, e.i18n.T(MsgQueuedMessageTimedOut))
 			e.cleanupInteractiveState(sessionKey, state)
 			return
@@ -6243,8 +6338,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.mu.Lock()
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError),
-				fmt.Sprintf("agent turn exceeded maximum time (%v), stopping", e.maxTurnTime)))
+			message := e.i18n.Tf(MsgRichTimeout, e.maxTurnTime)
+			if !finishRich(CardStatusError, message) {
+				e.send(p, replyCtx, message)
+			}
 
 			// Two-phase shutdown: first try a graceful stop so the agent can
 			// write its final state before dying (preserves --resume ability).
@@ -6336,7 +6433,11 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			return richMarkdownResolver.ResolveRichCardMarkdown(e.ctx, markdown, final)
 		}
 		buildResolvedRichCard := func(status CardStatus, title string, steps []ToolStep, markdown string, streaming bool, statusFooter string) string {
-			return richCardSupporter.BuildRichCard(status, title, steps, resolveRichCardMarkdown(markdown, !streaming), streaming, statusFooter)
+			body := resolveRichCardMarkdown(markdown, !streaming)
+			if live != nil {
+				return progressCard(status, steps, body, streaming, statusFooter)
+			}
+			return richCardSupporter.BuildRichCard(status, title, steps, body, streaming, statusFooter)
 		}
 
 		switch event.Type {
@@ -6352,11 +6453,26 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			segmentStart = 0
 			silentHold = false
 			partialText = ""
+			richSegmentStart = 0
+			view = RichCardProgress{}
 			cardAnswerText.Reset()
 			lastRichCardUpdate = time.Time{}
 			lastRichCardLen = 0
 
+		case EventPlanProgress:
+			view.Plan = event.Plan
+			view.Action = ""
+			refreshRich(false)
+
 		case EventThinking:
+			if live != nil && event.PublicProgress {
+				note := strings.Join(strings.Fields(event.Content), " ")
+				if note != "" && !isSilentReply(note) && !isEllipsisOnly(note) {
+					view.Action = truncateIf(note, 88)
+					refreshRich(false)
+				}
+				break
+			}
 			if event.PublicProgress && e.display.Mode == "quiet" && !hasRichCard {
 				progress.add(event.Content)
 			}
@@ -6470,7 +6586,15 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				if e.display.Mode == "quiet" {
 					event.ToolInput = ""
 				}
-				toolSteps = appendToolStep(toolSteps, event.ToolName, truncateIf(formatToolInput(event.ToolName, event.ToolInput), e.display.ToolMaxLen))
+				summary := truncateIf(formatToolInput(event.ToolName, event.ToolInput), e.display.ToolMaxLen)
+				if live != nil {
+					summary = view.PublicAction()
+				}
+				toolSteps = appendToolStep(toolSteps, event.ToolName, summary)
+				if live != nil {
+					refreshRich(false)
+					break
+				}
 				if cardMessageID == nil {
 					card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if starter, ok := p.(PreviewStarter); ok {
@@ -6616,12 +6740,16 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				if result != "" {
 					result = truncateIf(result, e.display.ToolMaxLen)
 				}
-				if result != "" || event.ToolStatus != "" || event.ToolExitCode != nil || event.ToolSuccess != nil {
+				if live != nil || result != "" || event.ToolStatus != "" || event.ToolExitCode != nil || event.ToolSuccess != nil {
 					if hasRichCard {
 						if e.display.Mode == "quiet" {
 							event.ToolInput, result = "", ""
 						}
 						toolSteps = mergeRichToolResult(toolSteps, event, result, e.display.ToolMaxLen)
+						if live != nil {
+							refreshRich(false)
+							break
+						}
 						if cardMessageID == nil {
 							card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 							if starter, ok := p.(PreviewStarter); ok {
@@ -6694,7 +6822,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				if !handledByStreamCard {
 					if len(textParts) == 0 {
 						if hasRichCard {
-							if cardMessageID == nil && !silentHold {
+							if live == nil && cardMessageID == nil && !silentHold {
 								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 								if starter, ok := p.(PreviewStarter); ok {
 									handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
@@ -6710,7 +6838,11 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 						}
 					}
 					textParts = append(textParts, content)
+					firstRichText := len(partialText) == richSegmentStart
 					partialText += content
+					if live != nil && (firstRichText || releasedNow || cardMessageID == nil) {
+						refreshRich(firstRichText || releasedNow)
+					}
 					if hasRichCard {
 						if !silentHold {
 							// Lazy creation: if we held during the first text events and
@@ -6718,7 +6850,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 							// won't fire (textParts is non-empty by now). Build the card
 							// here using the accumulated partialText so the card emerges
 							// with the post-prefix content already in body.
-							if cardMessageID == nil {
+							if live == nil && cardMessageID == nil {
 								card := buildResolvedRichCard(CardStatusWorking, "", toolSteps, richCardText(), true, e.composeRichStatusFooter(true, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 								if starter, ok := p.(PreviewStarter); ok {
 									handle, err := starter.SendPreviewStart(e.ctx, replyCtx, card)
@@ -6792,6 +6924,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 
 		case EventUserInputRequest:
+			pauseRich()
 			e.showAsyncUserInput(state, p, replyCtx, event)
 
 		case EventPermissionRequest:
@@ -6821,8 +6954,14 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				continue
 			}
 
+			// A choice pauses the same card. Resume it after the native
+			// question buttons resolve instead of opening a second answer.
+			pauseForChoice := live != nil && isAskQuestion
+			if pauseForChoice {
+				pauseRich()
+			}
 			// Flush accumulated text segment before permission prompt
-			previewActive := sp.canPreview()
+			previewActive := sp.canPreview() || pauseForChoice
 			if len(textParts) > segmentStart {
 				if !previewActive {
 					segment := strings.Join(textParts[segmentStart:], "")
@@ -6838,7 +6977,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// A permission prompt is a visible break in the rich-card stream.
 			// Finish the current card before waiting, then let the continuation
 			// open a new card while retaining partialText for turn history.
-			if hasRichCard {
+			if hasRichCard && !pauseForChoice {
 				if cardMessageID != nil {
 					card := buildResolvedRichCard(CardStatusDone, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 					if updater, ok := p.(MessageUpdater); ok {
@@ -6895,6 +7034,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 
 			<-pending.Resolved
+			if pauseForChoice {
+				view.Action = ""
+				refreshRich(true)
+			}
 			slog.Info("permission resolved", "request_id", event.RequestID)
 
 			// The stream preview was frozen+detached when this permission
@@ -6992,6 +7135,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				stopped := state.stopped
 				silentEmpty := state.silentEmpty
 				state.mu.Unlock()
+				if cancelled || stopped {
+					finishRich(CardStatusStopped, "")
+				}
 				if cancelled || stopped || silentEmpty {
 					// User-aborted/cancelled mid-turn with no agent output: stay silent —
 					// the /stop ack already told the user. Reuses the NO_REPLY
@@ -7344,7 +7490,12 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					richStatusFooter = formatElapsed(time.Since(turnStart), false, e.i18n.currentLang()) + "\n" + legacyStatusFooter
 				}
 				finalBody := resolveRichCardMarkdown(parts[0], true)
-				finalCard := richCardSupporter.BuildRichCard(CardStatusDone, "", toolSteps, finalBody, false, richStatusFooter)
+				var finalCard string
+				if live != nil {
+					finalCard = progressCard(CardStatusDone, toolSteps, finalBody, false, richStatusFooter)
+				} else {
+					finalCard = richCardSupporter.BuildRichCard(CardStatusDone, "", toolSteps, finalBody, false, richStatusFooter)
+				}
 				if cardMessageID != nil {
 					// Forced final flush via cardkit-v1 streaming text update before
 					// flipping status to Done via full-card Patch. The throttle in the
@@ -7359,6 +7510,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 					if updater, ok := p.(MessageUpdater); ok {
 						if err := updater.UpdateMessage(e.ctx, cardMessageID, finalCard); err != nil {
+							finishRich(CardStatusStopped, "")
 							slog.Debug("rich card: final update failed, falling back to send", "platform", p.Name(), "error", err)
 							if err := p.Send(e.ctx, replyCtx, finalCard); err != nil {
 								slog.Error("failed to send rich card reply", "error", err)
@@ -7374,9 +7526,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 					answerSent = strings.TrimSpace(cardResponse) != ""
 				}
+				cardMessageID = nil
 				for _, overflow := range parts[1:] {
-					overflowBody := resolveRichCardMarkdown(overflow, true)
-					overflowCard := richCardSupporter.BuildRichCard(CardStatusDone, "", nil, overflowBody, false, richStatusFooter)
+					overflowCard := buildResolvedRichCard(CardStatusDone, "", nil, overflow, false, richStatusFooter)
 					if err := p.Send(e.ctx, replyCtx, overflowCard); err != nil {
 						slog.Error("failed to send overflow rich card", "error", err)
 						return
@@ -7575,6 +7727,11 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					return e.renderOutgoingContentForWorkspace(queued.platform, content, workspaceDir)
 				}
 				sp = newStreamPreview(e.streamPreview, queued.platform, queued.replyCtx, e.ctx, queuedRenderer)
+				if refreshTick != nil {
+					live, _ = queued.platform.(RichProgressRenderer)
+				}
+				view = RichCardProgress{}
+				lastRefresh = time.Time{}
 				cp = newCompactProgressWriter(e.ctx, queued.platform, queued.replyCtx, replyAgent.Name(), e.i18n.CurrentLang(), queuedRenderer)
 
 				// Reset streaming card state for the next turn
@@ -7660,7 +7817,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			// is delivered rather than drained on the next user message.
 			state.eventsNeedResync = state.agentSession == nil || !state.agentSession.Alive() || state.stopped
 			state.mu.Unlock()
-			if hasRichCard && cardMessageID != nil {
+			if live == nil && hasRichCard && cardMessageID != nil {
 				errCard := buildResolvedRichCard(CardStatusError, "", toolSteps, richCardText(), false, e.composeRichStatusFooter(false, turnStart, replyAgent, state.agentSession, state.workspaceDir))
 				if updater, ok := p.(MessageUpdater); ok {
 					if err := updater.UpdateMessage(e.ctx, cardMessageID, errCard); err != nil {
@@ -7668,7 +7825,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 				}
 			}
-			if event.Error != nil {
+			if event.Error == nil {
+				finishRich(CardStatusError, "")
+			} else {
 				userMsg, class := e.agentErrorReply(event.Error)
 				slog.Error("agent error", "error", event.Error, "error_class", class)
 				e.hooks.Emit(HookEvent{
@@ -7677,7 +7836,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					Platform:   p.Name(),
 					Error:      event.Error.Error(),
 				})
-				e.send(p, replyCtx, userMsg)
+				if !finishRich(CardStatusError, userMsg) {
+					e.send(p, replyCtx, userMsg)
+				}
 			}
 			// Only drop queued messages if the agent session is dead.
 			// Some agents (e.g. Codex) emit EventError for per-turn failures
@@ -7690,6 +7851,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	}
 
 channelClosed:
+	finishRich(CardStatusError, "")
 	// Channel closed - process exited unexpectedly
 	slog.Warn("agent process exited", "session_key", sessionKey)
 	state.mu.Lock()
@@ -7762,7 +7924,7 @@ func mergeRichToolResult(steps []ToolStep, event Event, result string, maxLen in
 
 	idx := -1
 	for i := len(steps) - 1; i >= 0; i-- {
-		if steps[i].Kind == ToolStepKindThinking {
+		if steps[i].Done || steps[i].Kind == ToolStepKindThinking {
 			continue
 		}
 		if strings.TrimSpace(steps[i].Name) == "" || strings.TrimSpace(steps[i].Name) == toolName {
@@ -13502,7 +13664,11 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 
 	// Try card (Feishu/Lark)
 	if supportsCards(p) {
-		cb := NewCard().Title(e.i18n.T(MsgAskQuestionTitle)+titleSuffix, "blue")
+		color := "blue"
+		if e.display.CardMode == "rich" {
+			color = "orange"
+		}
+		cb := NewCard().Title(e.i18n.T(MsgAskQuestionTitle)+titleSuffix, color)
 		body := "**" + q.Question + "**"
 		if q.MultiSelect {
 			// For multiSelect, buttons would resolve on the first click and prevent
@@ -13546,7 +13712,11 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 					continue
 				}
 				answerData := answerValue(i + 1)
-				cb.Markdown("**" + desc + "**")
+				if e.display.CardMode != "rich" {
+					cb.Markdown("**" + desc + "**")
+				} else if opt.Description != "" && opt.Description != opt.Label {
+					cb.Markdown(opt.Description)
+				}
 				cb.Buttons(CardButton{
 					Text:  opt.Label,
 					Type:  "primary",
@@ -13557,7 +13727,9 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 					},
 				})
 			}
-			cb.Note(e.i18n.T(MsgAskQuestionNote))
+			if len(q.Options) > 0 {
+				cb.Note(e.i18n.T(MsgAskQuestionNote))
+			}
 		}
 		e.sendWithCard(p, replyCtx, cb.Build())
 		return

@@ -778,6 +778,8 @@ const (
 	CardStatusThinking CardStatus = "thinking" // grey
 	CardStatusWorking  CardStatus = "working"  // blue
 	CardStatusDone     CardStatus = "done"     // green
+	CardStatusWaiting  CardStatus = "waiting"  // waiting for user input
+	CardStatusStopped  CardStatus = "stopped"  // cancelled or interrupted
 	CardStatusError    CardStatus = "error"    // red
 )
 

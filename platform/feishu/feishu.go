@@ -1265,7 +1265,7 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 		if askqQuestion != "" {
 			cb.Markdown(askqQuestion)
 		}
-		cb.Markdown("**→ " + answerLabel + "**")
+
 		return &callback.CardActionTriggerResponse{
 			Card: &callback.Card{
 				Type: "raw",
@@ -8141,7 +8141,115 @@ func buildRichPanel(title string, elements []map[string]any) map[string]any {
 
 const maxRichCardJSONBytes = 28000
 
+var _ core.RichProgressRenderer = (*interactivePlatform)(nil)
+
+// BuildRichCardWithProgress uses the same card entity and main_text stream
+// as the final answer. Progress never becomes part of the answer text.
+func (p *interactivePlatform) BuildRichCardWithProgress(status core.CardStatus, steps []core.ToolStep, markdown string, streaming bool, footer string, progress core.RichCardProgress) string {
+	options := richCardOptions{streamingConfig: p.streamingConfig, progress: &progress}
+	return buildRichCard(status, "", steps, markdown, streaming, footer, options)
+}
+
+// Only an explicit plan has a denominator. Without one, move a single dot
+// across the track and report completed operations, not a guessed percentage.
+func richProgressLine(view core.RichCardProgress, completed int, lang *core.I18n) map[string]any {
+	const width = 14
+	plan := view.Plan
+	var track, count string
+	if plan.Total > 0 && plan.Completed >= 0 && plan.Completed <= plan.Total {
+		filled := width * plan.Completed / plan.Total
+		track = "<font color='blue'>" + strings.Repeat("━", filled) + "</font><font color='grey'>" + strings.Repeat("━", width-filled) + "</font>"
+		count = lang.Tf(core.MsgRichSteps, plan.Completed, plan.Total)
+	} else {
+		position := int(max(view.Elapsed, 0)/time.Second) % width
+		track = "<font color='grey'>" + strings.Repeat("━", position) + "</font><font color='blue'>●</font><font color='grey'>" + strings.Repeat("━", width-position-1) + "</font>"
+		if completed > 0 {
+			count = lang.Tf(core.MsgRichCalls, completed)
+		}
+	}
+	return cardTableCellMarkdown(strings.TrimSpace(track+"  "+count), "")
+}
+
+// Collapse repeated calls into their public activity. Never render command
+// names, exit codes or result payloads in the quiet timeline.
+func quietActivityRows(tools []core.ToolStep, status core.CardStatus, lang *core.I18n) []map[string]any {
+	activity := func(step core.ToolStep) string {
+		label := step.Summary
+		if label == "" {
+			label = lang.T(core.MsgRichActivity)
+		}
+		switch {
+		case step.Success != nil && !*step.Success, step.Status == "failed", step.Status == "error":
+			return "! " + label
+		case step.Done:
+			return "✓ " + label
+		case status == core.CardStatusWorking:
+			return "● " + label
+		default:
+			return "· " + label
+		}
+	}
+	var rows []map[string]any
+	for i := 0; i < len(tools); {
+		text := activity(tools[i])
+		end := i + 1
+		for end < len(tools) && activity(tools[end]) == text {
+			end++
+		}
+		if end-i > 1 {
+			text += fmt.Sprintf(" × %d", end-i)
+		}
+		rows = append(rows, map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "plain_text", "text_size": "notation", "content": text},
+		})
+		i = end
+	}
+	return rows[max(0, len(rows)-10):]
+}
+
+// Show the public action outside the collapsed activity panel. Raw tool
+// arguments and internal thinking are never used as a progress label.
+func richProgressHeader(view core.RichCardProgress, status core.CardStatus, tools []core.ToolStep, writing bool, lang *core.I18n) (string, []map[string]any) {
+	switch status {
+	case core.CardStatusDone:
+		return lang.T(core.MsgRichDone), nil
+	case core.CardStatusWaiting:
+		return lang.T(core.MsgRichWaiting), nil
+	case core.CardStatusStopped:
+		return lang.T(core.MsgRichStopped), nil
+	case core.CardStatusError:
+		return lang.T(core.MsgRichFailed), nil
+	}
+	completed := 0
+	for _, step := range tools {
+		if step.Done {
+			completed++
+		}
+	}
+	stage := core.MsgRichAnalyze
+	action := view.PublicAction()
+	switch {
+	case writing:
+		stage, action = core.MsgRichWriting, ""
+	case completed < len(tools):
+		stage = core.MsgRichWorking
+	case completed > 0:
+		stage = core.MsgRichReview
+	}
+	title := lang.T(stage)
+	if view.Elapsed >= time.Second {
+		title += " · " + view.Elapsed.Truncate(time.Second).String()
+	}
+	var elements []map[string]any
+	if action != "" && action != lang.T(stage) {
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]any{"tag": "plain_text", "content": action}})
+	}
+	return title, append(elements, richProgressLine(view, completed, lang))
+}
+
 type richCardOptions struct {
+	progress        *core.RichCardProgress
 	streamingConfig map[string]any
 }
 
@@ -8194,19 +8302,34 @@ func buildRichCard(status core.CardStatus, _ string, steps []core.ToolStep, mark
 func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markdown string, streaming bool, statusFooter string, options ...richCardOptions) ([]byte, error) {
 	reasoningSteps, toolSteps := splitRichStepsByLane(steps)
 	panelMaps := make([]map[string]any, 0, 2)
+	var progress *core.RichCardProgress
+	var progressElements []map[string]any
+	var progressTitle string
+	var lang *core.I18n
+	if len(options) > 0 && options[0].progress != nil {
+		progress = options[0].progress
+		lang = core.NewI18n(progress.Language)
+		progressTitle, progressElements = richProgressHeader(*progress, status, toolSteps, strings.TrimSpace(markdown) != "", lang)
+	}
 	if len(reasoningSteps) > 0 {
 		panelMaps = append(panelMaps, buildRichPanel(
 			richLaneTitle("Reasoning", len(reasoningSteps)),
 			richPanelElements(reasoningSteps, "Thinking..."),
 		))
 	}
-	if len(toolSteps) > 0 {
+	if len(toolSteps) > 0 && progress != nil {
+		title := richLaneTitle(lang.T(core.MsgRichActivity), len(toolSteps))
+		if !streaming && progress.Elapsed >= time.Second {
+			title += " · " + progress.Elapsed.Truncate(time.Second).String()
+		}
+		panelMaps = append(panelMaps, buildRichPanel(title, quietActivityRows(toolSteps, status, lang)))
+	} else if len(toolSteps) > 0 {
 		panelMaps = append(panelMaps, buildRichPanel(
 			richLaneTitle("Tools", len(toolSteps)),
 			richPanelElements(toolSteps, "No tool steps"),
 		))
 	}
-	if len(panelMaps) == 0 && streaming {
+	if len(panelMaps) == 0 && streaming && progress == nil {
 		panelMaps = append(panelMaps, buildRichPanel("Reasoning", richPanelElements(nil, "Thinking...")))
 	}
 
@@ -8226,7 +8349,10 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 	}
 	answer[0]["element_id"] = richCardMainTextElementID
 	var elements []map[string]any
-	if status == core.CardStatusDone && !streaming {
+	if progress != nil {
+		elements = append(progressElements, answer...)
+		elements = append(elements, panelMaps...)
+	} else if status == core.CardStatusDone && !streaming {
 		elements = append(answer, panelMaps...)
 	} else {
 		elements = append(panelMaps, answer...)
@@ -8267,9 +8393,13 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 	case core.CardStatusError:
 		headerTemplate = "red"
 		headerTitle = "Error"
-	case core.CardStatusThinking, core.CardStatusWorking:
-		headerTemplate = "blue"
-		headerTitle = pickThinkingVerb()
+	case core.CardStatusWaiting:
+		headerTemplate = "orange"
+	case core.CardStatusStopped:
+		headerTemplate = "grey"
+	}
+	if progressTitle != "" {
+		headerTitle = progressTitle
 	}
 
 	card := map[string]any{

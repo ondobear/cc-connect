@@ -84,6 +84,32 @@ type ToolStep struct {
 	Done     bool         // true once a tool result has been observed
 }
 
+// RichCardProgress contains only public activity and measured timing. A zero
+// plan total means that the agent has not reported a bounded amount of work.
+type RichCardProgress struct {
+	Plan     PlanProgress
+	Action   string
+	Elapsed  time.Duration
+	Language Language
+}
+
+// PublicAction prefers the current plan item over an older status note.
+func (v RichCardProgress) PublicAction() string {
+	if v.Plan.Step != "" {
+		return v.Plan.Step
+	}
+	return v.Action
+}
+
+// RichProgressRenderer keeps progress and the final reply on one editable card.
+type RichProgressRenderer interface {
+	ProgressUpdateThrottler
+	RichCardSupporter
+	PreviewStarter
+	MessageUpdater
+	BuildRichCardWithProgress(status CardStatus, steps []ToolStep, markdown string, streaming bool, footer string, progress RichCardProgress) string
+}
+
 // RichCardSupporter is an optional interface for platforms that can build
 // native rich cards combining tool steps, markdown content, and a multi-line
 // status footer.

@@ -470,8 +470,9 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventUserInputRequest  EventType = "user_input_request" // non-blocking question; answer is a user message
-	EventThinking          EventType = "thinking"           // thinking/processing status
-	EventModelSwitch       EventType = "model_switch"       // agent CLI moved the turn to another model on its own (see ModelSwitch)
+	EventPlanProgress      EventType = "plan_progress"
+	EventThinking          EventType = "thinking"     // thinking/processing status
+	EventModelSwitch       EventType = "model_switch" // agent CLI moved the turn to another model on its own (see ModelSwitch)
 )
 
 // ModelSwitch describes a model change the agent CLI made without being asked
@@ -506,11 +507,18 @@ type UserQuestionOption struct {
 	Description string `json:"description"`
 }
 
+// PlanProgress describes the agent's public plan, not a count of tool calls.
+type PlanProgress struct {
+	Step             string
+	Completed, Total int
+}
+
 // Event represents a single piece of agent output streamed back to the engine.
 type Event struct {
 	Type                     EventType
 	Content                  string
 	FinalText                string
+	Plan                     PlanProgress   // populated for EventPlanProgress
 	PublicProgress           bool           // only user-facing assistant commentary, never reasoning
 	ToolName                 string         // populated for EventToolUse, EventPermissionRequest
 	ToolInput                string         // human-readable summary of tool input
