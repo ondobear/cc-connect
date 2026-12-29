@@ -4305,17 +4305,28 @@ func richReplyBodyText(card string) string {
 	if json.Unmarshal([]byte(card), &reply) != nil {
 		return ""
 	}
-	for index, raw := range reply.Body.Elements {
+	// A completed card can have tool panels after the answer. Only copy
+	// answer elements and their headings into the plain-text fallback.
+	var lines []string
+	for _, raw := range reply.Body.Elements {
 		var element struct {
-			ID string `json:"element_id"`
+			ID     string `json:"element_id"`
+			Header struct {
+				Title json.RawMessage `json:"title"`
+			} `json:"header"`
 		}
-		if json.Unmarshal(raw, &element) == nil && element.ID == richCardMainTextElementID {
-			var lines []string
-			extractCardElements(reply.Body.Elements[index:], &lines)
-			return strings.Join(lines, "\n")
+		if json.Unmarshal(raw, &element) != nil {
+			continue
 		}
+		if element.ID != richCardMainTextElementID && !strings.HasPrefix(element.ID, richCardSectionIDPrefix) {
+			continue
+		}
+		if title := cardTextContent(element.Header.Title); title != "" {
+			lines = append(lines, title)
+		}
+		extractCardElements([]json.RawMessage{raw}, &lines)
 	}
-	return ""
+	return strings.Join(lines, "\n")
 }
 
 func buildReplyContent(content string) (msgType string, body string) {
@@ -6763,6 +6774,7 @@ func classifyFeishuCardAPIError(api string, code int, msg string) error {
 // targets card elements by this id (PUT /open-apis/cardkit/v1/cards/{card_id}/elements/{element_id}/content).
 // Hardcoded because each rich card has exactly one streaming-text element.
 const richCardMainTextElementID = "main_text"
+const richCardSectionIDPrefix = "answer_section_"
 
 type toolSanitizer string
 
@@ -8198,14 +8210,27 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 		panelMaps = append(panelMaps, buildRichPanel("Reasoning", richPanelElements(nil, "Thinking...")))
 	}
 
-	if streaming {
-		markdown = cardPreviewText(markdown)
+	// Stream only the lead. On completion, reuse the same titled sections
+	// as non-streamed cards, keeping the answer ahead of the activity log.
+	var answer []map[string]any
+	if !streaming && cardDetailMarker.MatchString(markdown) {
+		answer = buildCardBodyElements(prepareCardMarkdown(markdown))
+		for i := 1; i < len(answer); i++ {
+			answer[i]["element_id"] = fmt.Sprintf("%s%d", richCardSectionIDPrefix, i)
+		}
+	} else {
+		if streaming {
+			markdown = cardPreviewText(markdown)
+		}
+		answer = []map[string]any{{"tag": "markdown", "content": sanitizeCardMarkdownForCard(markdown)}}
 	}
-	panelMaps = append(panelMaps, map[string]any{
-		"tag":        "markdown",
-		"element_id": richCardMainTextElementID,
-		"content":    sanitizeCardMarkdownForCard(markdown),
-	})
+	answer[0]["element_id"] = richCardMainTextElementID
+	var elements []map[string]any
+	if status == core.CardStatusDone && !streaming {
+		elements = append(answer, panelMaps...)
+	} else {
+		elements = append(panelMaps, answer...)
+	}
 
 	// Footer: engine pre-composes a multi-line statusFooter (lines separated by \n).
 	// Each line renders as its own dim "notation"-sized markdown block so they
@@ -8226,7 +8251,6 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 		}
 	}
 
-	elements := panelMaps
 	if len(footerElements) > 0 {
 		// Insert a horizontal separator between body and footer so the boundary is clear.
 		elements = append(elements, map[string]any{"tag": "hr"})
