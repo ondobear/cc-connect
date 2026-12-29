@@ -486,6 +486,7 @@ const (
 	MsgRichFailed             MsgKey = "rich_failed"
 	MsgRichWaiting            MsgKey = "rich_waiting"
 	MsgRichStopped            MsgKey = "rich_stopped"
+	MsgRichStopAction         MsgKey = "rich_stop_action"
 	MsgRichActivity           MsgKey = "rich_activity"
 	MsgRichSteps              MsgKey = "rich_steps"
 	MsgRichCalls              MsgKey = "rich_calls"
@@ -2993,6 +2994,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "已停止",
 		LangJapanese:           "停止しました",
 		LangSpanish:            "Detenido",
+	},
+	MsgRichStopAction: {
+		LangEnglish:            "Stop",
+		LangChinese:            "停止",
+		LangTraditionalChinese: "停止",
+		LangJapanese:           "停止",
+		LangSpanish:            "Detener",
 	},
 	MsgRichActivity: {
 		LangEnglish:            "Activity",

@@ -8152,22 +8152,46 @@ func (p *interactivePlatform) BuildRichCardWithProgress(status core.CardStatus, 
 
 // Only an explicit plan has a denominator. Without one, move a single dot
 // across the track and report completed operations, not a guessed percentage.
-func richProgressLine(view core.RichCardProgress, completed int, lang *core.I18n) map[string]any {
-	const width = 14
+func richProgressLine(view core.RichCardProgress, lang *core.I18n) []map[string]any {
 	plan := view.Plan
-	var track, count string
-	if plan.Total > 0 && plan.Completed >= 0 && plan.Completed <= plan.Total {
-		filled := width * plan.Completed / plan.Total
-		track = "<font color='blue'>" + strings.Repeat("━", filled) + "</font><font color='grey'>" + strings.Repeat("━", width-filled) + "</font>"
-		count = lang.Tf(core.MsgRichSteps, plan.Completed, plan.Total)
-	} else {
-		position := int(max(view.Elapsed, 0)/time.Second) % width
-		track = "<font color='grey'>" + strings.Repeat("━", position) + "</font><font color='blue'>●</font><font color='grey'>" + strings.Repeat("━", width-position-1) + "</font>"
-		if completed > 0 {
-			count = lang.Tf(core.MsgRichCalls, completed)
-		}
+	if plan.Total <= 0 || plan.Completed < 0 || plan.Completed > plan.Total {
+		return nil
 	}
-	return cardTableCellMarkdown(strings.TrimSpace(track+"  "+count), "")
+	count := lang.Tf(core.MsgRichSteps, plan.Completed, plan.Total)
+	return []map[string]any{
+		{"tag": "markdown", "content": "**" + count + "**", "text_size": "notation"},
+		{
+			"tag":    "chart",
+			"height": "12px",
+			"chart_spec": map[string]any{
+				"type":        "linearProgress",
+				"direction":   "horizontal",
+				"padding":     0,
+				"data":        map[string]any{"values": []map[string]any{{"type": "progress", "value": float64(plan.Completed) / float64(plan.Total)} }},
+				"xField":      "value",
+				"yField":      "type",
+				"seriesField": "type",
+				"axes": []map[string]any{
+					{"orient": "bottom", "visible": false, "min": 0, "max": 1},
+					{"orient": "left", "visible": false},
+				},
+			},
+		},
+	}
+}
+
+func richRecentRows(view core.RichCardProgress, tools []core.ToolStep, lang *core.I18n) []map[string]any {
+	rows := quietActivityRows(tools, core.CardStatusWorking, lang)
+	if view.Action != "" {
+		rows = append(rows, map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "plain_text", "text_size": "notation", "content": "● " + view.Action},
+		})
+	}
+	if len(rows) > 3 {
+		rows = rows[len(rows)-3:]
+	}
+	return rows
 }
 
 // Collapse repeated calls into their public activity. Never render command
@@ -8245,7 +8269,12 @@ func richProgressHeader(view core.RichCardProgress, status core.CardStatus, tool
 	if action != "" && action != lang.T(stage) {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]any{"tag": "plain_text", "content": action}})
 	}
-	return title, append(elements, richProgressLine(view, completed, lang))
+	if progress := richProgressLine(view, lang); len(progress) > 0 {
+		elements = append(elements, progress...)
+	} else if recent := richRecentRows(view, tools, lang); len(recent) > 0 {
+		elements = append(elements, recent...)
+	}
+	return title, elements
 }
 
 type richCardOptions struct {
@@ -8256,6 +8285,24 @@ type richCardOptions struct {
 // buildRichCard renders a Card 2.0 "single-card" turn with collapsible
 // reasoning/tool panels, streaming markdown body, status-colored header, and a
 // pre-composed multi-line statusFooter (engine-owned, includes elapsed).
+func richStopAction(progress core.RichCardProgress) map[string]any {
+	value := map[string]string{"action": "cmd:/stop"}
+	if progress.SessionKey != "" {
+		value["session_key"] = progress.SessionKey
+	}
+	button := map[string]any{
+		"tag":   "button",
+		"text":  map[string]any{"tag": "plain_text", "content": core.NewI18n(progress.Language).T(core.MsgRichStopAction)},
+		"type":  "default",
+		"value": value,
+		"behaviors": []map[string]any{{
+			"type":  "callback",
+			"value": value,
+		}},
+	}
+	return map[string]any{"tag": "action", "actions": []map[string]any{button}}
+}
+
 func buildRichCard(status core.CardStatus, _ string, steps []core.ToolStep, markdown string, streaming bool, statusFooter string, options ...richCardOptions) string {
 	b, err := buildRichCardJSONBytes(status, steps, markdown, streaming, statusFooter, options...)
 	if err != nil {
@@ -8352,6 +8399,9 @@ func buildRichCardJSONBytes(status core.CardStatus, steps []core.ToolStep, markd
 	if progress != nil {
 		elements = append(progressElements, answer...)
 		elements = append(elements, panelMaps...)
+		if status == core.CardStatusWorking || status == core.CardStatusWaiting {
+			elements = append(elements, richStopAction(*progress))
+		}
 	} else if status == core.CardStatusDone && !streaming {
 		elements = append(answer, panelMaps...)
 	} else {

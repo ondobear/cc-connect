@@ -87,10 +87,11 @@ type ToolStep struct {
 // RichCardProgress contains only public activity and measured timing. A zero
 // plan total means that the agent has not reported a bounded amount of work.
 type RichCardProgress struct {
-	Plan     PlanProgress
-	Action   string
-	Elapsed  time.Duration
-	Language Language
+	Plan       PlanProgress
+	Action     string
+	Elapsed    time.Duration
+	Language   Language
+	SessionKey string // embedded in card callbacks so a stop action targets this turn
 }
 
 // PublicAction prefers the current plan item over an older status note.

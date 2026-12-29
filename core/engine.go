@@ -6181,6 +6181,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	progressCard := func(status CardStatus, steps []ToolStep, body string, streaming bool, footer string) string {
 		view.Elapsed = time.Since(turnStart)
 		view.Language = e.i18n.CurrentLang()
+		view.SessionKey = sessionKey
 		return live.BuildRichCardWithProgress(status, steps, body, streaming, footer, view)
 	}
 	// Coalesce bursts of tool events. Text deltas retain their own fast path.
@@ -13702,6 +13703,7 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 			// users how to fall back to numeric/text input if their client
 			// happens to ignore the button row.
 			cb.Markdown(body)
+			var optionButtons []CardButton
 			for i, opt := range q.Options {
 				desc := opt.Label
 				if opt.Description != "" {
@@ -13717,7 +13719,7 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 				} else if opt.Description != "" && opt.Description != opt.Label {
 					cb.Markdown(opt.Description)
 				}
-				cb.Buttons(CardButton{
+				optionButtons = append(optionButtons, CardButton{
 					Text:  opt.Label,
 					Type:  "primary",
 					Value: answerData,
@@ -13726,6 +13728,11 @@ func (e *Engine) sendAskQuestionPrompt(p Platform, replyCtx any, questions []Use
 						"askq_question": q.Question,
 					},
 				})
+			}
+			if len(optionButtons) == 2 {
+				cb.ButtonsEqual(optionButtons...)
+			} else if len(optionButtons) > 0 {
+				cb.Buttons(optionButtons...)
 			}
 			if len(q.Options) > 0 {
 				cb.Note(e.i18n.T(MsgAskQuestionNote))
